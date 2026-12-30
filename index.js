@@ -13,6 +13,7 @@ const MODULE_NAME = "quick_partial_edit";
 
 const DEFAULT_SETTINGS = {
   enabled: true,
+  enableDragButton: false,
   profileId: "",
   showQuickChips: true,
 };
@@ -29,12 +30,11 @@ const QUICK_CHIPS = [
   },
 ];
 
-const MAX_UNDO = 20;
-const undoStackByChat = new Map();
-
 let floatBtnEl = null;
 let capturedSelection = null;
 let selectionTimer = null;
+let syncTimer = null;
+let chatObserver = null;
 let isModalOpen = false;
 let isSubmitting = false;
 
@@ -51,6 +51,10 @@ function getSettings() {
 
 function saveSettings() {
   saveSettingsDebounced();
+}
+
+function getActiveChat() {
+  return getContext?.()?.chat || chat || [];
 }
 
 function getExtensionFolderName() {
@@ -70,48 +74,12 @@ function getExtensionFolderName() {
   return "st-quick-edit";
 }
 
-function getActiveChat() {
-  return getContext?.()?.chat || chat || [];
-}
-
-function getChatKey() {
-  const ctx = getContext?.();
-  return String(ctx?.chatId || ctx?.characterId || "default");
-}
-
-function getUndoStack() {
-  const key = getChatKey();
-  if (!undoStackByChat.has(key)) {
-    undoStackByChat.set(key, []);
-  }
-  return undoStackByChat.get(key);
-}
-
 function cloneExtraSnapshot(extra) {
   if (!extra || typeof extra !== "object") return undefined;
   try {
     return JSON.parse(JSON.stringify(extra));
   } catch {
     return { ...extra };
-  }
-}
-
-function pushUndoSnapshot(mesId) {
-  const msg = getActiveChat()[mesId];
-  if (!msg) return;
-  const stack = getUndoStack();
-  stack.push({
-    mesId,
-    swipeId: msg.swipe_id,
-    prevMes: msg.mes,
-    prevSwipes: Array.isArray(msg.swipes) ? [...msg.swipes] : undefined,
-    prevSwipeInfo: Array.isArray(msg.swipe_info)
-      ? JSON.parse(JSON.stringify(msg.swipe_info))
-      : undefined,
-    prevExtra: cloneExtraSnapshot(msg.extra),
-  });
-  if (stack.length > MAX_UNDO) {
-    stack.shift();
   }
 }
 
@@ -182,8 +150,111 @@ function getBeignetSwipeKey(text) {
 }
 
 /**
- * 문맥 점수로 후보 위치 중 최적 span 선택
+ * 따옴표/괄호(특히 한영/한일병기 대사)를 쪼개지 않고 문단·문장 단위로 안전하게 분리
  */
+function splitTextIntoSentences(fullText) {
+  const str = String(fullText || "");
+  const chunks = [];
+  if (!str.trim()) return chunks;
+
+  // 1) 빈 줄(\n\n+) 또는 줄바꿈 단위로 문단 구간 추출
+  const paraMatches = [];
+  const lineRe = /[^\n]+/g;
+  let m;
+  while ((m = lineRe.exec(str)) !== null) {
+    const raw = m[0];
+    const leadWs = raw.match(/^\s*/)?.[0].length || 0;
+    const trailWs = raw.match(/\s*$/)?.[0].length || 0;
+    const pStart = m.index + leadWs;
+    const pEnd = m.index + raw.length - trailWs;
+    if (pEnd > pStart) {
+      paraMatches.push({ start: pStart, end: pEnd });
+    }
+  }
+
+  const closeQuoteChars = new Set(['"', "”", "」", "』", "’"]);
+  const sentenceEndChars = new Set([".", "!", "?", "。", "！", "？", "…"]);
+
+  paraMatches.forEach((para, paraIdx) => {
+    let segStart = para.start;
+    let inDoubleQuote = false;
+    let inCurlyDouble = false;
+    let inCorner = false;
+    let squareDepth = 0;
+    let parenDepth = 0;
+
+    for (let i = para.start; i < para.end; i++) {
+      const ch = str[i];
+      if (ch === '"') inDoubleQuote = !inDoubleQuote;
+      else if (ch === "“") inCurlyDouble = true;
+      else if (ch === "”") inCurlyDouble = false;
+      else if (ch === "「" || ch === "『") inCorner = true;
+      else if (ch === "」" || ch === "』") inCorner = false;
+      else if (ch === "[") squareDepth++;
+      else if (ch === "]" && squareDepth > 0) squareDepth--;
+      else if (ch === "(") parenDepth++;
+      else if (ch === ")" && parenDepth > 0) parenDepth--;
+
+      const inQuoteOrBracket =
+        inDoubleQuote || inCurlyDouble || inCorner || squareDepth > 0 || parenDepth > 0;
+      if (inQuoteOrBracket) continue;
+
+      let isBoundary = false;
+      if (sentenceEndChars.has(ch)) {
+        const next = str[i + 1];
+        if (!next || /\s/.test(next)) {
+          isBoundary = true;
+        }
+      } else if (closeQuoteChars.has(ch)) {
+        const prev = str[i - 1];
+        const next = str[i + 1];
+        if (prev && (sentenceEndChars.has(prev) || prev === "]" || prev === ")") && (!next || /\s/.test(next))) {
+          isBoundary = true;
+        }
+      }
+
+      if (isBoundary) {
+        const sliceEnd = i + 1;
+        while (segStart < sliceEnd && /\s/.test(str[segStart])) segStart++;
+        if (sliceEnd > segStart) {
+          chunks.push({
+            id: chunks.length,
+            paraIdx,
+            start: segStart,
+            end: sliceEnd,
+            text: str.slice(segStart, sliceEnd),
+          });
+        }
+        segStart = sliceEnd;
+        while (segStart < para.end && /\s/.test(str[segStart])) segStart++;
+        i = segStart - 1;
+      }
+    }
+
+    while (segStart < para.end && /\s/.test(str[segStart])) segStart++;
+    if (para.end > segStart) {
+      chunks.push({
+        id: chunks.length,
+        paraIdx,
+        start: segStart,
+        end: para.end,
+        text: str.slice(segStart, para.end),
+      });
+    }
+  });
+
+  return chunks;
+}
+
+/**
+ * 괄호([]) 밖의 대략적인 문장 수 카운트 (번역 누락 감지용)
+ */
+function countSentencesRough(text) {
+  const cleaned = String(text || "").replace(/\[[^\]]*\]/g, "");
+  const matches = cleaned.match(/[.!?。！？…]+(?=\s|$|["”」』])/g);
+  return matches ? matches.length : cleaned.trim() ? 1 : 0;
+}
+
 function pickBestCandidate(fullText, candidates, beforeCtx, afterCtx) {
   if (candidates.length === 0) return null;
   if (candidates.length === 1) return candidates[0];
@@ -231,9 +302,6 @@ function pickBestCandidate(fullText, candidates, beforeCtx, afterCtx) {
   return best;
 }
 
-/**
- * 마크다운(*, _)·따옴표(“”, ‘’)·연속 공백을 정규화하면서 원본 인덱스 매핑 테이블 생성
- */
 function normalizeWithMap(str) {
   let norm = "";
   const map = [];
@@ -267,15 +335,11 @@ function normalizeWithMap(str) {
   return { norm, map };
 }
 
-/**
- * fullText 내에서 snippet의 { start, end, text } 위치를 찾음
- */
 function findSpanInText(fullText, snippet, beforeCtx = "", afterCtx = "") {
   if (!fullText || !snippet) return null;
   const target = String(snippet).trim();
   if (!target) return null;
 
-  // 1) 정확 일치 시도
   const exactCandidates = [];
   let pos = 0;
   while (pos <= fullText.length - target.length) {
@@ -292,7 +356,6 @@ function findSpanInText(fullText, snippet, beforeCtx = "", afterCtx = "") {
     return pickBestCandidate(fullText, exactCandidates, beforeCtx, afterCtx);
   }
 
-  // 2) 마크다운/따옴표/공백 정규화 일치 시도
   const { norm: normFull, map } = normalizeWithMap(fullText);
   const { norm: normTarget } = normalizeWithMap(target);
   if (!normTarget) return null;
@@ -307,7 +370,6 @@ function findSpanInText(fullText, snippet, beforeCtx = "", afterCtx = "") {
     if (rawStart !== undefined && rawEndIdx !== undefined) {
       let start = rawStart;
       let end = rawEndIdx + 1;
-      // 선택 경계에 인접한 마크다운 기호(*, _) 짝 맞추기
       for (const marker of ["*", "_"]) {
         const innerCount = fullText.slice(start, end).split(marker).length - 1;
         if (innerCount % 2 === 1) {
@@ -358,9 +420,9 @@ function extractTextFromResponse(res) {
 
 function parseJsonResponse(rawText) {
   let cleaned = String(rawText || "").trim();
-  // think 태그 제거
-  cleaned = cleaned.replace(/<(think|thought|thinking|reasoning|antthinking)>[\s\S]*?<\/\1>/gi, "").trim();
-  // 코드블록 제거
+  cleaned = cleaned
+    .replace(/<(think|thought|thinking|reasoning|antthinking)>[\s\S]*?<\/\1>/gi, "")
+    .trim();
   const fenceMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fenceMatch) {
     cleaned = fenceMatch[1].trim();
@@ -384,7 +446,7 @@ function getFriendlyErrorMessage(err) {
   return msg || "수정 요청 중 오류가 발생했어요.";
 }
 
-async function requestAIJson(systemPrompt, userPayload, maxTokens = 2048, _retried = false) {
+async function requestAIJson(systemPrompt, userPayload, maxTokens = 2560, _retried = false) {
   const ctx = getContext?.();
   const service = ctx?.ConnectionManagerRequestService;
   if (!service || typeof service.sendRequest !== "function") {
@@ -423,7 +485,12 @@ async function requestAIJson(systemPrompt, userPayload, maxTokens = 2048, _retri
       (err?.status === 402 ||
         /\b402\b|max_tokens|token limit|insufficient credit|afford/i.test(msg));
     if (isLimitErr) {
-      return requestAIJson(systemPrompt, userPayload, Math.max(512, Math.floor(maxTokens / 2)), true);
+      return requestAIJson(
+        systemPrompt,
+        userPayload,
+        Math.max(512, Math.floor(maxTokens / 2)),
+        true
+      );
     }
     throw err;
   }
@@ -433,7 +500,6 @@ function spliceText(fullText, span, replacement) {
   const before = fullText.slice(0, span.start);
   const after = fullText.slice(span.end);
   if (!replacement) {
-    // 삭제 시 이중 공백/과도한 빈 줄 정리
     return (before.replace(/[ \t]+$/, "") + " " + after.replace(/^[ \t]+/, ""))
       .replace(/\n[ \t]+\n/g, "\n\n")
       .replace(/\n{3,}/g, "\n\n")
@@ -465,154 +531,258 @@ async function persistChat() {
   }
 }
 
-async function undoLastEdit() {
-  const stack = getUndoStack();
-  const snap = stack.pop();
-  if (!snap) {
+function clearAllChatBackups() {
+  const activeChat = getActiveChat();
+  for (const m of activeChat) {
+    if (m?.extra?.qe_last_backup) {
+      delete m.extra.qe_last_backup;
+    }
+  }
+}
+
+function findBackupMessage(preferredMesId = null) {
+  const activeChat = getActiveChat();
+  if (
+    preferredMesId !== null &&
+    Number.isInteger(preferredMesId) &&
+    activeChat[preferredMesId]?.extra?.qe_last_backup
+  ) {
+    return { mesId: preferredMesId, msg: activeChat[preferredMesId] };
+  }
+  for (let i = activeChat.length - 1; i >= 0; i--) {
+    if (activeChat[i]?.extra?.qe_last_backup) {
+      return { mesId: i, msg: activeChat[i] };
+    }
+  }
+  return null;
+}
+
+async function undoLastEdit(preferredMesId = null) {
+  const found = findBackupMessage(preferredMesId);
+  if (!found) {
     toastr?.info?.("되돌릴 수정 내역이 없어요.", "✏️ 톡톡 수정");
     return false;
   }
 
-  const msg = getActiveChat()[snap.mesId];
-  if (!msg) {
-    toastr?.warning?.("해당 메시지를 찾을 수 없어요.", "✏️ 톡톡 수정");
-    return false;
+  const { mesId, msg } = found;
+  const backup = msg.extra.qe_last_backup;
+
+  if (backup.wasNewSwipe && Array.isArray(msg.swipes) && msg.swipes.length > 1) {
+    msg.swipes.pop();
+    if (Array.isArray(msg.swipe_info) && msg.swipe_info.length > msg.swipes.length) {
+      msg.swipe_info.pop();
+    }
+    msg.swipe_id = Number.isInteger(backup.swipeId)
+      ? Math.min(backup.swipeId, msg.swipes.length - 1)
+      : msg.swipes.length - 1;
+  } else if (
+    Array.isArray(msg.swipes) &&
+    Number.isInteger(backup.swipeId) &&
+    msg.swipes[backup.swipeId] !== undefined
+  ) {
+    msg.swipe_id = backup.swipeId;
+    msg.swipes[backup.swipeId] = backup.prevMes;
   }
 
-  msg.mes = snap.prevMes;
-  if (snap.prevSwipes !== undefined) {
-    msg.swipes = snap.prevSwipes;
+  msg.mes = backup.prevMes;
+
+  if (backup.prevGlmTranslation !== null && backup.prevGlmTranslation !== undefined) {
+    msg.extra.glm_translation = backup.prevGlmTranslation;
+    msg.extra.glm_source_text = backup.prevGlmSource ?? backup.prevMes;
+    msg.extra.glm_show_original = Boolean(backup.prevGlmShowOriginal);
+    if (!msg.extra.glm_translations_map || typeof msg.extra.glm_translations_map !== "object") {
+      msg.extra.glm_translations_map = {};
+    }
+    const prevKey = getBeignetSwipeKey(backup.prevMes);
+    msg.extra.glm_translations_map[prevKey] = {
+      translation: backup.prevGlmTranslation,
+      showOriginal: Boolean(backup.prevGlmShowOriginal),
+      history: [{ text: backup.prevGlmTranslation, ts: Date.now() }],
+      activeIdx: 0,
+    };
   }
-  if (snap.swipeId !== undefined) {
-    msg.swipe_id = snap.swipeId;
+  if (backup.prevDisplayText !== null && backup.prevDisplayText !== undefined) {
+    msg.extra.display_text = backup.prevDisplayText;
   }
-  if (snap.prevSwipeInfo !== undefined) {
-    msg.swipe_info = snap.prevSwipeInfo;
-  }
-  if (snap.prevExtra !== undefined) {
-    msg.extra = snap.prevExtra;
-  }
+
+  delete msg.extra.qe_last_backup;
 
   const display = getDisplayState(msg);
-  renderMessageDom(snap.mesId, display.fullText);
+  renderMessageDom(mesId, display.fullText);
+  syncAllMessageButtons();
   await persistChat();
   toastr?.success?.("방금 수정을 되돌렸어요!", "✏️ 톡톡 수정");
   return true;
 }
 
-async function executePartialEdit(job, instruction, saveAsNewSwipe) {
-  const msg = getActiveChat()[job.mesId];
+/**
+ * 1단계: 메시지를 실제로 건드리지 않고 수정 전/후 미리보기 결과만 생성
+ */
+async function generatePartialEditPreview(mesId, displaySpan, instruction) {
+  const msg = getActiveChat()[mesId];
   if (!msg) throw new Error("메시지를 찾을 수 없어요.");
 
   const display = getDisplayState(msg);
   const origFull = String(msg.mes || "");
 
-  // 번역 화면을 보고 있는 경우 vs 원문 화면을 보고 있는 경우
-  let activeKind = display.kind;
-  let displaySpan = null;
-
-  if (activeKind !== "original") {
-    displaySpan = findSpanInText(
-      display.fullText,
-      job.selectedText,
-      job.beforeCtx,
-      job.afterCtx
-    );
-    // 혹시 번역 extra가 남아있는데 실제 화면은 원문인 경우 폴백 체크
-    if (!displaySpan && findSpanInText(origFull, job.selectedText, job.beforeCtx, job.afterCtx)) {
-      activeKind = "original";
-    }
-  }
-
-  let newOriginalText = "";
-  let newDisplayText = "";
-
-  if (activeKind === "original") {
-    const origSpan = findSpanInText(origFull, job.selectedText, job.beforeCtx, job.afterCtx);
-    if (!origSpan) {
-      throw new Error("선택한 부분을 메시지에서 정확히 찾지 못했어요. 한 문장 이상 드래그해 주세요!");
-    }
-
+  if (display.kind === "original") {
     const systemPrompt = [
       "You are a precision fiction editor for roleplay chat messages.",
       "Rewrite ONLY the `selected` passage according to the user's `instruction`.",
       "Strictly match the language, POV, tense, character voice, and formatting (quotes/markdown) of `selected` and surrounding context.",
-      "If the instruction asks to delete/remove the passage, return an empty string \"\".",
+      'If the instruction asks to delete/remove the passage, return an empty string "".',
       'Return ONLY valid JSON: {"replacement": "..."} with no extra commentary.',
     ].join("\n");
 
     const payload = {
-      before_context: origFull.slice(Math.max(0, origSpan.start - 600), origSpan.start),
-      selected: origSpan.text,
-      after_context: origFull.slice(origSpan.end, Math.min(origFull.length, origSpan.end + 600)),
-      instruction,
-    };
-
-    const parsed = await requestAIJson(systemPrompt, payload, 2048);
-    if (typeof parsed?.replacement !== "string") {
-      throw new Error("AI가 수정 결과를 돌려주지 않았어요.");
-    }
-    newOriginalText = spliceText(origFull, origSpan, parsed.replacement);
-    newDisplayText = newOriginalText;
-  } else {
-    const targetDisplayText = displaySpan ? displaySpan.text : job.selectedText;
-    const dStart = displaySpan ? displaySpan.start : 0;
-    const dEnd = displaySpan ? displaySpan.end : 0;
-
-    const systemPrompt = [
-      "You are a precision bilingual roleplay editor.",
-      "The user is reading a translated chat message (`displayed_snippet`) and wants to edit ONLY that part according to `instruction`.",
-      "1. Find the exact verbatim corresponding passage inside `original_full` and put it in `original_target` (MUST be an exact character-for-character substring of `original_full`).",
-      "2. Rewrite `original_target` according to `instruction`, keeping the EXACT language, POV, tense, and style of `original_full`, into `original_replacement` (use \"\" if deleting).",
-      "3. Produce `display_replacement`: the natural Korean version of `original_replacement` that seamlessly matches the tone, style, and any bilingual dialogue format (e.g., \"English [한글]\" or \"日本語 (한글)\") visible in `displayed_snippet` and its surrounding display context (use \"\" if deleting).",
-      'Return ONLY valid JSON: {"original_target":"...","original_replacement":"...","display_replacement":"..."}',
-    ].join("\n");
-
-    const payload = {
-      original_full: origFull,
-      display_before_context: displaySpan
-        ? display.fullText.slice(Math.max(0, dStart - 180), dStart)
-        : "",
-      displayed_snippet: targetDisplayText,
-      display_after_context: displaySpan
-        ? display.fullText.slice(dEnd, Math.min(display.fullText.length, dEnd + 180))
-        : "",
+      before_context: origFull.slice(Math.max(0, displaySpan.start - 600), displaySpan.start),
+      selected: displaySpan.text,
+      after_context: origFull.slice(
+        displaySpan.end,
+        Math.min(origFull.length, displaySpan.end + 600)
+      ),
       instruction,
     };
 
     const parsed = await requestAIJson(systemPrompt, payload, 2560);
-    if (
-      typeof parsed?.original_target !== "string" ||
-      typeof parsed?.original_replacement !== "string" ||
-      typeof parsed?.display_replacement !== "string"
-    ) {
-      throw new Error("AI가 수정 결과를 올바르게 돌려주지 않았어요.");
+    if (typeof parsed?.replacement !== "string") {
+      throw new Error("AI가 수정 결과를 돌려주지 않았어요.");
     }
 
-    const origSpan = findSpanInText(origFull, parsed.original_target, "", "");
-    if (!origSpan) {
-      throw new Error(
-        "원문에서 해당 부분을 찾지 못했어요. 한 문장 이상 조금 더 넉넉하게 드래그해서 다시 시도해 주세요!"
+    return {
+      mesId,
+      activeKind: "original",
+      displaySpan,
+      displayReplacement: parsed.replacement,
+      origSpan: displaySpan,
+      originalTarget: displaySpan.text,
+      originalReplacement: parsed.replacement,
+    };
+  }
+
+  // 번역 화면 모드 (방식 1: 원문 + 번역 동시 수정)
+  const systemPrompt = [
+    "You are a precision bilingual roleplay editor.",
+    "The user is reading a translated chat message (`displayed_snippet`) and wants to edit ONLY that part according to `instruction`.",
+    "1. Find ONLY the exact verbatim corresponding passage inside `original_full` and put it in `original_target` (MUST be an exact character-for-character substring of `original_full`). Do NOT expand `original_target` to include neighboring sentences that are not in `displayed_snippet`.",
+    '2. Rewrite `original_target` according to `instruction`, keeping the EXACT language, POV, tense, and style of `original_full`, into `original_replacement` (use "" if deleting).',
+    '3. CRITICAL — ZERO OMISSIONS: `display_replacement` MUST translate EVERY SINGLE sentence, clause, and detail of `original_replacement` into natural Korean. NEVER omit, drop, or summarize any sentence! Match the exact tone and any bilingual dialogue format (e.g., "English [한글]" or "日本語 (한글)") visible in `displayed_snippet` and surrounding context (use "" if deleting).',
+    'Return ONLY valid JSON: {"original_target":"...","original_replacement":"...","display_replacement":"..."}',
+  ].join("\n");
+
+  const payload = {
+    original_full: origFull,
+    display_before_context: display.fullText.slice(
+      Math.max(0, displaySpan.start - 180),
+      displaySpan.start
+    ),
+    displayed_snippet: displaySpan.text,
+    display_after_context: display.fullText.slice(
+      displaySpan.end,
+      Math.min(display.fullText.length, displaySpan.end + 180)
+    ),
+    instruction,
+  };
+
+  const parsed = await requestAIJson(systemPrompt, payload, 3072);
+  if (
+    typeof parsed?.original_target !== "string" ||
+    typeof parsed?.original_replacement !== "string" ||
+    typeof parsed?.display_replacement !== "string"
+  ) {
+    throw new Error("AI가 수정 결과를 올바르게 돌려주지 않았어요.");
+  }
+
+  const origSpan = findSpanInText(origFull, parsed.original_target, "", "");
+  if (!origSpan) {
+    throw new Error(
+      "원문에서 해당 부분을 정확히 찾지 못했어요. 앞뒤 문장을 한 개 더 선택해서 다시 시도해 주세요!"
+    );
+  }
+
+  let finalDisplayReplacement = parsed.display_replacement;
+
+  // 자동 누락/생략 감지 가드: 영어 문장이 여러 개인데 한국어 번역이 너무 짧거나 문장이 빠진 경우 1회 완역 보강
+  const origSentCount = countSentencesRough(parsed.original_replacement);
+  const koSentCount = countSentencesRough(finalDisplayReplacement);
+  const looksOmitted =
+    parsed.original_replacement.trim().length > 40 &&
+    finalDisplayReplacement.trim().length > 0 &&
+    origSentCount >= 2 &&
+    (finalDisplayReplacement.trim().length < parsed.original_replacement.trim().length * 0.42 ||
+      koSentCount < origSentCount - 1);
+
+  if (looksOmitted) {
+    try {
+      const fillPrompt = [
+        "Translate EVERY SINGLE sentence of `source_text` into natural Korean with ZERO omissions.",
+        "Do NOT drop or summarize any sentence. Match the tone and any bilingual dialogue bracket format shown in `style_reference`.",
+        'Return ONLY valid JSON: {"translation": "..."}',
+      ].join("\n");
+      const fillRes = await requestAIJson(
+        fillPrompt,
+        {
+          style_reference: displaySpan.text,
+          source_text: parsed.original_replacement,
+        },
+        3072
       );
-    }
-
-    newOriginalText = spliceText(origFull, origSpan, parsed.original_replacement);
-    if (displaySpan) {
-      newDisplayText = spliceText(display.fullText, displaySpan, parsed.display_replacement);
-    } else {
-      // 화면 매칭이 안 됐던 특수 케이스: 단순 치환 시도 후 실패 시 원문 대체 방지
-      const fallbackSpan = findSpanInText(display.fullText, job.selectedText, "", "");
-      if (!fallbackSpan) {
-        throw new Error("화면 글에서 바꿀 위치를 찾지 못했어요. 조금 더 길게 드래그해 주세요!");
+      if (
+        typeof fillRes?.translation === "string" &&
+        fillRes.translation.trim().length > finalDisplayReplacement.trim().length
+      ) {
+        finalDisplayReplacement = fillRes.translation.trim();
       }
-      newDisplayText = spliceText(display.fullText, fallbackSpan, parsed.display_replacement);
+    } catch {
+      // 보강 호출 실패 시 기존 결과 유지
     }
   }
 
-  // 되돌리기 스냅샷 저장
-  pushUndoSnapshot(job.mesId);
+  return {
+    mesId,
+    activeKind: display.kind,
+    displaySpan,
+    displayReplacement: finalDisplayReplacement,
+    origSpan,
+    originalTarget: origSpan.text,
+    originalReplacement: parsed.original_replacement,
+  };
+}
 
-  // 메시지/스와이프 업데이트 (베녜 자동 전체 재번역 이벤트를 건드리지 않고 직접 반영)
+/**
+ * 2단계: 사용자가 '✅ 적용'을 눌렀을 때만 실제 채팅에 반영 + 최근 1건 경량 백업 저장
+ */
+async function applyPartialEdit(preview, saveAsNewSwipe) {
+  const msg = getActiveChat()[preview.mesId];
+  if (!msg) throw new Error("메시지를 찾을 수 없어요.");
+
+  const origFull = String(msg.mes || "");
+  const display = getDisplayState(msg);
+
+  const newOriginalText = spliceText(origFull, preview.origSpan, preview.originalReplacement);
+  const newDisplayText =
+    preview.activeKind === "original"
+      ? newOriginalText
+      : spliceText(display.fullText, preview.displaySpan, preview.displayReplacement);
+
+  // 채팅 전체에 딱 1건의 경량 백업만 유지 (렉/용량 증가 방지)
+  clearAllChatBackups();
+  if (!msg.extra) msg.extra = {};
+  msg.extra.qe_last_backup = {
+    ts: Date.now(),
+    swipeId: msg.swipe_id,
+    wasNewSwipe: Boolean(saveAsNewSwipe && Array.isArray(msg.swipes)),
+    prevMes: origFull,
+    prevGlmTranslation:
+      preview.activeKind === "beignet" ? (msg.extra.glm_translation ?? null) : null,
+    prevGlmSource:
+      preview.activeKind === "beignet" ? (msg.extra.glm_source_text ?? null) : null,
+    prevGlmShowOriginal:
+      preview.activeKind === "beignet" ? Boolean(msg.extra.glm_show_original) : false,
+    prevDisplayText:
+      preview.activeKind === "display_text" ? (msg.extra.display_text ?? null) : null,
+  };
+
   if (saveAsNewSwipe && Array.isArray(msg.swipes)) {
     msg.swipes.push(newOriginalText);
     msg.swipe_id = msg.swipes.length - 1;
@@ -636,9 +806,7 @@ async function executePartialEdit(job, instruction, saveAsNewSwipe) {
     }
   }
 
-  // 번역 저장소 동기화
-  if (activeKind === "beignet") {
-    if (!msg.extra) msg.extra = {};
+  if (preview.activeKind === "beignet") {
     if (!msg.extra.glm_translations_map || typeof msg.extra.glm_translations_map !== "object") {
       msg.extra.glm_translations_map = {};
     }
@@ -652,19 +820,83 @@ async function executePartialEdit(job, instruction, saveAsNewSwipe) {
       history: [{ text: newDisplayText, ts: Date.now() }],
       activeIdx: 0,
     };
-  } else if (activeKind === "display_text") {
-    if (!msg.extra) msg.extra = {};
+  } else if (preview.activeKind === "display_text") {
     msg.extra.display_text = newDisplayText;
   }
 
-  const visibleResult = activeKind === "original" ? newOriginalText : newDisplayText;
-  renderMessageDom(job.mesId, visibleResult);
+  const visibleResult = preview.activeKind === "original" ? newOriginalText : newDisplayText;
+  renderMessageDom(preview.mesId, visibleResult);
+  syncAllMessageButtons();
   await persistChat();
 
-  toastr?.success?.("부분 수정 완료! (누르면 되돌리기)", "✏️ 톡톡 수정", {
-    timeOut: 6000,
-    onclick: () => undoLastEdit(),
+  toastr?.success?.("부분 수정 적용 완료!", "✏️ 톡톡 수정");
+}
+
+function ensureMessageButtons(mesEl) {
+  if (!mesEl) return;
+  const settings = getSettings();
+  const mesIdAttr = mesEl.getAttribute("mesid");
+  const mesId = mesIdAttr !== null ? Number(mesIdAttr) : NaN;
+  const msg = Number.isInteger(mesId) ? getActiveChat()[mesId] : null;
+
+  const existingCustomBar = mesEl.querySelector(".qe-msg-bar");
+  mesEl.querySelectorAll(".qe-inline-btn").forEach((el) => el.remove());
+
+  if (!settings.enabled || !msg || msg.is_system) {
+    if (existingCustomBar) existingCustomBar.remove();
+    return;
+  }
+
+  const textEl = mesEl.querySelector(".mes_text");
+  if (!textEl) return;
+
+  // 베녜 버튼 줄(.glm-ft-msg-bar)이 있으면 같은 줄에 자연스럽게 합류
+  const beignetBar = mesEl.querySelector(".glm-ft-msg-bar");
+  let hostBar = beignetBar || existingCustomBar;
+  if (!hostBar) {
+    hostBar = document.createElement("div");
+    hostBar.className = "qe-msg-bar";
+    textEl.insertAdjacentElement("afterend", hostBar);
+  } else if (beignetBar && existingCustomBar) {
+    existingCustomBar.remove();
+  }
+
+  const editBtn = document.createElement("button");
+  editBtn.type = "button";
+  editBtn.className = "qe-inline-btn";
+  editBtn.textContent = "✏️ 부분수정";
+  editBtn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openQuickEditModal(mesId);
   });
+  hostBar.appendChild(editBtn);
+
+  if (msg.extra?.qe_last_backup) {
+    const undoBtn = document.createElement("button");
+    undoBtn.type = "button";
+    undoBtn.className = "qe-inline-btn";
+    undoBtn.textContent = "↩️ 되돌리기";
+    undoBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      undoLastEdit(mesId);
+    });
+    hostBar.appendChild(undoBtn);
+  }
+}
+
+function syncAllMessageButtons() {
+  document.querySelectorAll("#chat .mes").forEach((mesEl) => {
+    ensureMessageButtons(mesEl);
+  });
+}
+
+function scheduleButtonsSync(delay = 140) {
+  if (syncTimer) clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => {
+    syncAllMessageButtons();
+  }, delay);
 }
 
 function hideFloatButton() {
@@ -681,7 +913,6 @@ function ensureFloatButton() {
   btn.textContent = "✏️ 수정";
   btn.style.display = "none";
 
-  // 모바일/PC 모두 클릭 시 드래그 선택이 먼저 풀리지 않도록 preventDefault
   btn.addEventListener("pointerdown", (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -696,7 +927,15 @@ function ensureFloatButton() {
     const job = capturedSelection;
     hideFloatButton();
     if (job) {
-      openQuickEditModal(job);
+      const msg = getActiveChat()[job.mesId];
+      const display = getDisplayState(msg);
+      const preSpan = findSpanInText(
+        display.fullText,
+        job.selectedText,
+        job.beforeCtx,
+        job.afterCtx
+      );
+      openQuickEditModal(job.mesId, preSpan);
     }
   });
 
@@ -707,7 +946,7 @@ function ensureFloatButton() {
 
 function captureCurrentSelection() {
   const settings = getSettings();
-  if (!settings.enabled || isModalOpen) {
+  if (!settings.enabled || !settings.enableDragButton || isModalOpen) {
     hideFloatButton();
     return;
   }
@@ -739,7 +978,6 @@ function captureCurrentSelection() {
     return;
   }
 
-  // 입력창/팝업 내부 선택 무시
   if (startNode.closest("input, textarea, dialog, .popup, .qe-modal-wrap")) {
     hideFloatButton();
     return;
@@ -769,7 +1007,6 @@ function captureCurrentSelection() {
     return;
   }
 
-  // 선택 앞뒤 문맥 추출 (중복 문구 구분용)
   let beforeCtx = "";
   let afterCtx = "";
   try {
@@ -810,7 +1047,6 @@ function captureCurrentSelection() {
 
   let top;
   if (isTouchDevice) {
-    // 모바일에서는 기본 복사/공유 바가 선택 영역 위에 뜨므로 아래쪽에 우선 배치
     top = rect.bottom + 14;
     if (top + btnHeight + 16 > window.innerHeight) {
       top = rect.top - btnHeight - 10;
@@ -831,6 +1067,7 @@ function captureCurrentSelection() {
 }
 
 function scheduleSelectionCheck(delay = 140) {
+  if (!getSettings().enableDragButton) return;
   if (selectionTimer) clearTimeout(selectionTimer);
   selectionTimer = setTimeout(() => {
     captureCurrentSelection();
@@ -849,15 +1086,35 @@ function isLatestSwipeableAiMessage(mesId) {
   );
 }
 
-async function openQuickEditModal(job) {
+async function openQuickEditModal(mesId, preselectedSpan = null) {
   if (isModalOpen || isSubmitting) return;
-  const msg = getActiveChat()[job.mesId];
+  const msg = getActiveChat()[mesId];
   if (!msg) return;
 
-  isModalOpen = true;
   const settings = getSettings();
   const display = getDisplayState(msg);
-  const canSwipe = isLatestSwipeableAiMessage(job.mesId);
+  const chunks = splitTextIntoSentences(display.fullText);
+  if (chunks.length === 0) {
+    toastr?.warning?.("수정할 문장이 비어 있어요.", "✏️ 톡톡 수정");
+    return;
+  }
+
+  isModalOpen = true;
+  const canSwipe = isLatestSwipeableAiMessage(mesId);
+
+  let selStartIdx = null;
+  let selEndIdx = null;
+  if (preselectedSpan) {
+    const overlapping = chunks
+      .map((c, idx) => ({ c, idx }))
+      .filter(({ c }) => c.end > preselectedSpan.start && c.start < preselectedSpan.end);
+    if (overlapping.length > 0) {
+      selStartIdx = overlapping[0].idx;
+      selEndIdx = overlapping[overlapping.length - 1].idx;
+    }
+  }
+
+  let currentPreview = null;
 
   const wrap = document.createElement("div");
   wrap.className = "qe-modal-wrap";
@@ -874,9 +1131,14 @@ async function openQuickEditModal(job) {
       <span>✏️ 톡톡 부분 수정</span>
       <span class="qe-mode-badge">${modeLabel}</span>
     </div>
-    <div class="qe-preview-box" id="qe_preview_box"></div>
+    <div class="qe-picker-meta">
+      <span id="qe_sel_count">고칠 문장을 톡톡 눌러 골라줘! (여러 개 연속 선택 가능)</span>
+      <button type="button" class="qe-clear-sel-btn" id="qe_clear_sel">선택 해제</button>
+    </div>
+    <div class="qe-sentence-list" id="qe_sentence_list"></div>
     ${settings.showQuickChips ? '<div class="qe-chips-row" id="qe_chips_row"></div>' : ""}
     <textarea class="text_pole qe-instruction-input" id="qe_instruction" rows="2" placeholder="예: 좀 더 다정하게 바꿔줘 / 이 대사 빼줘"></textarea>
+    <div class="qe-diff-box" id="qe_diff_box" style="display:none;"></div>
     <div class="qe-status-text" id="qe_status_text"></div>
     <div class="qe-modal-footer">
       ${
@@ -886,19 +1148,105 @@ async function openQuickEditModal(job) {
       }
       <div class="qe-modal-actions">
         <button type="button" class="menu_button" id="qe_cancel_btn">취소</button>
-        <button type="button" class="menu_button" id="qe_apply_btn">✨ 바로 수정</button>
+        <button type="button" class="menu_button" id="qe_preview_btn">✨ 수정해보기</button>
+        <button type="button" class="menu_button" id="qe_apply_btn" style="display:none;">✅ 적용</button>
       </div>
     </div>
   `;
 
-  const previewEl = wrap.querySelector("#qe_preview_box");
-  previewEl.textContent = job.selectedText;
-
+  const selCountEl = wrap.querySelector("#qe_sel_count");
+  const clearSelBtn = wrap.querySelector("#qe_clear_sel");
+  const listEl = wrap.querySelector("#qe_sentence_list");
   const instructionEl = wrap.querySelector("#qe_instruction");
+  const diffBoxEl = wrap.querySelector("#qe_diff_box");
   const statusEl = wrap.querySelector("#qe_status_text");
+  const previewBtn = wrap.querySelector("#qe_preview_btn");
   const applyBtn = wrap.querySelector("#qe_apply_btn");
   const cancelBtn = wrap.querySelector("#qe_cancel_btn");
   const newSwipeEl = wrap.querySelector("#qe_new_swipe");
+
+  const getSelectedSpan = () => {
+    if (selStartIdx === null || selEndIdx === null) return null;
+    const start = chunks[selStartIdx].start;
+    const end = chunks[selEndIdx].end;
+    return { start, end, text: display.fullText.slice(start, end) };
+  };
+
+  const resetPreview = () => {
+    currentPreview = null;
+    diffBoxEl.style.display = "none";
+    diffBoxEl.innerHTML = "";
+    applyBtn.style.display = "none";
+    previewBtn.textContent = "✨ 수정해보기";
+  };
+
+  const renderSelectionUI = () => {
+    const sentBtns = listEl.querySelectorAll(".qe-sent-item");
+    sentBtns.forEach((b) => {
+      const idx = Number(b.dataset.idx);
+      const isSelected = selStartIdx !== null && idx >= selStartIdx && idx <= selEndIdx;
+      b.classList.toggle("selected", isSelected);
+    });
+    if (selStartIdx === null) {
+      selCountEl.textContent = "고칠 문장을 톡톡 눌러 골라줘! (여러 개 연속 선택 가능)";
+    } else {
+      const count = selEndIdx - selStartIdx + 1;
+      selCountEl.textContent = `선택됨: ${count}문장 (이어진 다른 문장 누르면 범위 확장)`;
+    }
+  };
+
+  // 문단별로 문장 버튼 생성
+  let currentParaIdx = -1;
+  let paraGroupEl = null;
+  for (const chunk of chunks) {
+    if (chunk.paraIdx !== currentParaIdx) {
+      currentParaIdx = chunk.paraIdx;
+      paraGroupEl = document.createElement("div");
+      paraGroupEl.className = "qe-para-group";
+      listEl.appendChild(paraGroupEl);
+    }
+    const sBtn = document.createElement("button");
+    sBtn.type = "button";
+    sBtn.className = "qe-sent-item";
+    sBtn.dataset.idx = String(chunk.id);
+    sBtn.textContent = chunk.text;
+    sBtn.addEventListener("click", () => {
+      if (isSubmitting) return;
+      const idx = chunk.id;
+      if (selStartIdx === null) {
+        selStartIdx = idx;
+        selEndIdx = idx;
+      } else if (selStartIdx === idx && selEndIdx === idx) {
+        selStartIdx = null;
+        selEndIdx = null;
+      } else if (idx < selStartIdx) {
+        selStartIdx = idx;
+      } else if (idx > selEndIdx) {
+        selEndIdx = idx;
+      } else if (idx === selStartIdx) {
+        selStartIdx++;
+      } else if (idx === selEndIdx) {
+        selEndIdx--;
+      } else {
+        selStartIdx = idx;
+        selEndIdx = idx;
+      }
+      resetPreview();
+      statusEl.textContent = "";
+      renderSelectionUI();
+    });
+    paraGroupEl.appendChild(sBtn);
+  }
+  renderSelectionUI();
+
+  clearSelBtn.addEventListener("click", () => {
+    if (isSubmitting) return;
+    selStartIdx = null;
+    selEndIdx = null;
+    resetPreview();
+    statusEl.textContent = "";
+    renderSelectionUI();
+  });
 
   if (settings.showQuickChips) {
     const chipsRow = wrap.querySelector("#qe_chips_row");
@@ -924,8 +1272,71 @@ async function openQuickEditModal(job) {
     else dialog?.close?.();
   };
 
-  const runSubmit = async () => {
+  const renderDiffPreview = (preview) => {
+    diffBoxEl.innerHTML = "";
+    const beforeCard = document.createElement("div");
+    beforeCard.className = "qe-diff-card before";
+    beforeCard.innerHTML = `<div class="qe-diff-label">수정 전</div>`;
+    const beforeText = document.createElement("div");
+    beforeText.textContent = preview.displaySpan.text;
+    beforeCard.appendChild(beforeText);
+
+    const afterCard = document.createElement("div");
+    afterCard.className = "qe-diff-card after";
+    afterCard.innerHTML = `<div class="qe-diff-label">수정 후</div>`;
+    const afterText = document.createElement("div");
+    afterText.textContent = preview.displayReplacement.trim()
+      ? preview.displayReplacement
+      : "(삭제됨)";
+    afterCard.appendChild(afterText);
+
+    diffBoxEl.appendChild(beforeCard);
+    diffBoxEl.appendChild(afterCard);
+
+    if (preview.activeKind !== "original") {
+      const details = document.createElement("details");
+      details.className = "qe-orig-diff";
+      const summary = document.createElement("summary");
+      summary.textContent = "영어 원문 비교 보기";
+      details.appendChild(summary);
+
+      const body = document.createElement("div");
+      body.className = "qe-orig-diff-body";
+
+      const oBefore = document.createElement("div");
+      oBefore.className = "qe-diff-card before";
+      oBefore.innerHTML = `<div class="qe-diff-label">원문 수정 전</div>`;
+      const oBeforeText = document.createElement("div");
+      oBeforeText.textContent = preview.originalTarget;
+      oBefore.appendChild(oBeforeText);
+
+      const oAfter = document.createElement("div");
+      oAfter.className = "qe-diff-card after";
+      oAfter.innerHTML = `<div class="qe-diff-label">원문 수정 후</div>`;
+      const oAfterText = document.createElement("div");
+      oAfterText.textContent = preview.originalReplacement.trim()
+        ? preview.originalReplacement
+        : "(삭제됨)";
+      oAfter.appendChild(oAfterText);
+
+      body.appendChild(oBefore);
+      body.appendChild(oAfter);
+      details.appendChild(body);
+      diffBoxEl.appendChild(details);
+    }
+
+    diffBoxEl.style.display = "flex";
+    applyBtn.style.display = "inline-flex";
+    previewBtn.textContent = "🔄 다시 수정";
+  };
+
+  const runPreview = async () => {
     if (isSubmitting) return;
+    const span = getSelectedSpan();
+    if (!span) {
+      statusEl.textContent = "위에서 고칠 문장을 먼저 톡 눌러 골라줘!";
+      return;
+    }
     const instruction = instructionEl.value.trim();
     if (!instruction) {
       statusEl.textContent = "어떻게 고칠지 한 줄만 적어줘!";
@@ -934,33 +1345,56 @@ async function openQuickEditModal(job) {
     }
 
     isSubmitting = true;
+    previewBtn.disabled = true;
     applyBtn.disabled = true;
     cancelBtn.disabled = true;
     instructionEl.disabled = true;
-    applyBtn.textContent = "✏️ 수정 중...";
-    statusEl.textContent = "선택한 부분만 콕 집어서 고치고 있어요...";
+    previewBtn.textContent = "✏️ 수정 중...";
+    statusEl.textContent = "선택한 부분만 콕 집어서 새로 써보는 중이에요...";
 
     try {
-      await executePartialEdit(job, instruction, Boolean(newSwipeEl?.checked));
-      closePopup();
+      const preview = await generatePartialEditPreview(mesId, span, instruction);
+      currentPreview = preview;
+      renderDiffPreview(preview);
+      statusEl.textContent = "마음에 들면 [✅ 적용], 다시 뽑으려면 [🔄 다시 수정]을 눌러줘!";
     } catch (err) {
-      console.error(`[${MODULE_NAME}] 수정 실패:`, err);
+      console.error(`[${MODULE_NAME}] 수정 미리보기 실패:`, err);
       statusEl.textContent = getFriendlyErrorMessage(err);
+      previewBtn.textContent = currentPreview ? "🔄 다시 수정" : "✨ 수정해보기";
+    } finally {
+      isSubmitting = false;
+      previewBtn.disabled = false;
       applyBtn.disabled = false;
       cancelBtn.disabled = false;
       instructionEl.disabled = false;
-      applyBtn.textContent = "✨ 바로 수정";
-    } finally {
-      isSubmitting = false;
     }
   };
 
-  applyBtn.addEventListener("click", runSubmit);
+  previewBtn.addEventListener("click", runPreview);
+  applyBtn.addEventListener("click", async () => {
+    if (isSubmitting || !currentPreview) return;
+    isSubmitting = true;
+    applyBtn.disabled = true;
+    previewBtn.disabled = true;
+    cancelBtn.disabled = true;
+    try {
+      await applyPartialEdit(currentPreview, Boolean(newSwipeEl?.checked));
+      closePopup();
+    } catch (err) {
+      console.error(`[${MODULE_NAME}] 적용 실패:`, err);
+      statusEl.textContent = getFriendlyErrorMessage(err);
+      applyBtn.disabled = false;
+      previewBtn.disabled = false;
+      cancelBtn.disabled = false;
+    } finally {
+      isSubmitting = false;
+    }
+  });
   cancelBtn.addEventListener("click", closePopup);
   instructionEl.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      runSubmit();
+      runPreview();
     }
   });
 
@@ -968,7 +1402,7 @@ async function openQuickEditModal(job) {
 
   try {
     await callGenericPopup(wrap, POPUP_TYPE.TEXT, "", {
-      wide: false,
+      wide: true,
       allowVerticalScrolling: true,
       okButton: false,
       cancelButton: false,
@@ -1036,8 +1470,12 @@ function mountSettingsPanel() {
     <div class="inline-drawer-content">
       <div class="qe-settings-card">
         <label class="qe-setting-row">
-          <span>🟢 드래그 수정 버튼 켜기</span>
+          <span>🟢 말풍선 아래 수정 버튼 켜기</span>
           <input type="checkbox" id="qe_enable_toggle" />
+        </label>
+        <label class="qe-setting-row">
+          <span>🖱️ 드래그 수정 버튼 켜기 (타 확장과 겹칠 수 있음)</span>
+          <input type="checkbox" id="qe_drag_toggle" />
         </label>
         <label class="qe-setting-row">
           <span>🏷️ 빠른 수정 칩 버튼 보기</span>
@@ -1062,6 +1500,7 @@ function mountSettingsPanel() {
   container.appendChild(drawer);
 
   const enableEl = drawer.querySelector("#qe_enable_toggle");
+  const dragEl = drawer.querySelector("#qe_drag_toggle");
   const chipsEl = drawer.querySelector("#qe_chips_toggle");
   const profileEl = drawer.querySelector("#qe_profile_select");
   const refreshEl = drawer.querySelector("#qe_profile_refresh");
@@ -1070,6 +1509,7 @@ function mountSettingsPanel() {
   const statusEl = drawer.querySelector("#qe_update_status");
 
   enableEl.checked = Boolean(settings.enabled);
+  dragEl.checked = Boolean(settings.enableDragButton);
   chipsEl.checked = Boolean(settings.showQuickChips);
   populateProfileSelect(profileEl);
 
@@ -1077,6 +1517,13 @@ function mountSettingsPanel() {
     getSettings().enabled = enableEl.checked;
     saveSettings();
     if (!enableEl.checked) hideFloatButton();
+    syncAllMessageButtons();
+  });
+
+  dragEl.addEventListener("change", () => {
+    getSettings().enableDragButton = dragEl.checked;
+    saveSettings();
+    if (!dragEl.checked) hideFloatButton();
   });
 
   chipsEl.addEventListener("change", () => {
@@ -1103,8 +1550,29 @@ function mountSettingsPanel() {
   });
 }
 
+function attachChatObserver() {
+  const chatEl = document.getElementById("chat");
+  if (!chatEl || chatObserver) return;
+  chatObserver = new MutationObserver((mutations) => {
+    const hasRelevantChange = mutations.some(
+      (m) =>
+        Array.from(m.addedNodes).some(
+          (n) =>
+            n.nodeType === Node.ELEMENT_NODE &&
+            (n.classList?.contains("mes") || n.classList?.contains("glm-ft-msg-bar"))
+        )
+    );
+    if (hasRelevantChange) {
+      scheduleButtonsSync(150);
+    }
+  });
+  chatObserver.observe(chatEl, { childList: true, subtree: true });
+}
+
 jQuery(() => {
   mountSettingsPanel();
+  syncAllMessageButtons();
+  attachChatObserver();
 
   document.addEventListener("pointerup", () => scheduleSelectionCheck(80));
   document.addEventListener("mouseup", () => scheduleSelectionCheck(60));
@@ -1123,9 +1591,24 @@ jQuery(() => {
   eventSource?.on?.(event_types.CHAT_CHANGED, () => {
     hideFloatButton();
     capturedSelection = null;
+    scheduleButtonsSync(200);
   });
+
+  for (const evt of [
+    event_types.MESSAGE_RECEIVED,
+    event_types.MESSAGE_UPDATED,
+    event_types.CHARACTER_MESSAGE_RENDERED,
+    event_types.USER_MESSAGE_RENDERED,
+    event_types.MESSAGE_SWIPED,
+  ]) {
+    if (evt) {
+      eventSource?.on?.(evt, () => scheduleButtonsSync(180));
+    }
+  }
 
   eventSource?.on?.(event_types.APP_READY, () => {
     mountSettingsPanel();
+    attachChatObserver();
+    scheduleButtonsSync(250);
   });
 });
