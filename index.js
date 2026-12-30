@@ -70,6 +70,10 @@ function getExtensionFolderName() {
   return "st-quick-edit";
 }
 
+function getActiveChat() {
+  return getContext?.()?.chat || chat || [];
+}
+
 function getChatKey() {
   const ctx = getContext?.();
   return String(ctx?.chatId || ctx?.characterId || "default");
@@ -93,7 +97,7 @@ function cloneExtraSnapshot(extra) {
 }
 
 function pushUndoSnapshot(mesId) {
-  const msg = chat[mesId];
+  const msg = getActiveChat()[mesId];
   if (!msg) return;
   const stack = getUndoStack();
   stack.push({
@@ -443,7 +447,7 @@ function renderMessageDom(mesId, visibleText) {
   if (!mesEl) return;
   const textEl = mesEl.querySelector(".mes_text");
   if (!textEl) return;
-  const msg = chat[mesId];
+  const msg = getActiveChat()[mesId];
   textEl.innerHTML = messageFormatting(
     visibleText,
     msg?.name || "",
@@ -469,7 +473,7 @@ async function undoLastEdit() {
     return false;
   }
 
-  const msg = chat[snap.mesId];
+  const msg = getActiveChat()[snap.mesId];
   if (!msg) {
     toastr?.warning?.("해당 메시지를 찾을 수 없어요.", "✏️ 톡톡 수정");
     return false;
@@ -497,7 +501,7 @@ async function undoLastEdit() {
 }
 
 async function executePartialEdit(job, instruction, saveAsNewSwipe) {
-  const msg = chat[job.mesId];
+  const msg = getActiveChat()[job.mesId];
   if (!msg) throw new Error("메시지를 찾을 수 없어요.");
 
   const display = getDisplayState(msg);
@@ -741,17 +745,26 @@ function captureCurrentSelection() {
     return;
   }
 
-  const startMesText = startNode.closest(".mes_text");
-  const endMesText = endNode.closest(".mes_text");
-  if (!startMesText || startMesText !== endMesText) {
+  const startMes = startNode.closest(".mes");
+  const endMes = endNode.closest(".mes");
+  if (!startMes || (endMes && startMes !== endMes)) {
     hideFloatButton();
     return;
   }
 
-  const mesEl = startMesText.closest(".mes");
-  const mesIdAttr = mesEl?.getAttribute("mesid");
+  const mesText =
+    startNode.closest(".mes_text") ||
+    endNode.closest(".mes_text") ||
+    startMes.querySelector(".mes_text");
+  if (!mesText) {
+    hideFloatButton();
+    return;
+  }
+
+  const mesIdAttr = startMes.getAttribute("mesid");
   const mesId = mesIdAttr !== null ? Number(mesIdAttr) : NaN;
-  if (!Number.isInteger(mesId) || !chat[mesId]) {
+  const activeChat = getActiveChat();
+  if (!Number.isInteger(mesId) || !activeChat[mesId]) {
     hideFloatButton();
     return;
   }
@@ -761,19 +774,25 @@ function captureCurrentSelection() {
   let afterCtx = "";
   try {
     const preRange = document.createRange();
-    preRange.selectNodeContents(startMesText);
+    preRange.selectNodeContents(mesText);
     preRange.setEnd(range.startContainer, range.startOffset);
     beforeCtx = preRange.toString().slice(-80);
 
     const postRange = document.createRange();
-    postRange.selectNodeContents(startMesText);
+    postRange.selectNodeContents(mesText);
     postRange.setStart(range.endContainer, range.endOffset);
     afterCtx = postRange.toString().slice(0, 80);
   } catch {
     // 문맥 추출 실패 시 빈 문자열 유지
   }
 
-  const rect = range.getBoundingClientRect();
+  let rect = range.getBoundingClientRect();
+  if (!rect || (rect.width === 0 && rect.height === 0)) {
+    const rects = Array.from(range.getClientRects?.() || []).filter(
+      (r) => r.width > 0 || r.height > 0
+    );
+    rect = rects[0] || null;
+  }
   if (!rect || (rect.width === 0 && rect.height === 0)) {
     hideFloatButton();
     return;
@@ -784,11 +803,23 @@ function captureCurrentSelection() {
   const btn = ensureFloatButton();
   btn.style.display = "inline-flex";
   const btnWidth = btn.offsetWidth || 76;
-  const btnHeight = btn.offsetHeight || 30;
+  const btnHeight = btn.offsetHeight || 32;
 
-  let top = rect.top - btnHeight - 8;
-  if (top < 56) {
-    top = rect.bottom + 8;
+  const isTouchDevice =
+    Boolean(window.matchMedia?.("(pointer: coarse)")?.matches) || "ontouchstart" in window;
+
+  let top;
+  if (isTouchDevice) {
+    // 모바일에서는 기본 복사/공유 바가 선택 영역 위에 뜨므로 아래쪽에 우선 배치
+    top = rect.bottom + 14;
+    if (top + btnHeight + 16 > window.innerHeight) {
+      top = rect.top - btnHeight - 10;
+    }
+  } else {
+    top = rect.top - btnHeight - 10;
+    if (top < 56) {
+      top = rect.bottom + 10;
+    }
   }
   top = Math.min(window.innerHeight - btnHeight - 8, Math.max(8, top));
 
@@ -807,19 +838,20 @@ function scheduleSelectionCheck(delay = 140) {
 }
 
 function isLatestSwipeableAiMessage(mesId) {
-  const msg = chat[mesId];
+  const activeChat = getActiveChat();
+  const msg = activeChat[mesId];
   return Boolean(
     msg &&
       !msg.is_user &&
       !msg.is_system &&
-      mesId === chat.length - 1 &&
+      mesId === activeChat.length - 1 &&
       Array.isArray(msg.swipes)
   );
 }
 
 async function openQuickEditModal(job) {
   if (isModalOpen || isSubmitting) return;
-  const msg = chat[job.mesId];
+  const msg = getActiveChat()[job.mesId];
   if (!msg) return;
 
   isModalOpen = true;
@@ -1074,10 +1106,19 @@ function mountSettingsPanel() {
 jQuery(() => {
   mountSettingsPanel();
 
+  document.addEventListener("pointerup", () => scheduleSelectionCheck(80));
   document.addEventListener("mouseup", () => scheduleSelectionCheck(60));
   document.addEventListener("touchend", () => scheduleSelectionCheck(180));
   document.addEventListener("selectionchange", () => scheduleSelectionCheck(200));
-  window.addEventListener("scroll", hideFloatButton, true);
+  window.addEventListener(
+    "scroll",
+    () => {
+      if (floatBtnEl && floatBtnEl.style.display !== "none") {
+        scheduleSelectionCheck(120);
+      }
+    },
+    true
+  );
 
   eventSource?.on?.(event_types.CHAT_CHANGED, () => {
     hideFloatButton();
