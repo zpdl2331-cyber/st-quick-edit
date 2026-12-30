@@ -952,18 +952,20 @@ function repositionInputButton() {
 
   if (!settings.enabled || !ta) {
     btn.style.display = "none";
+    document.body.classList.remove("qe-input-padded");
     if (ta && ta.dataset.qePadded === "1") {
-      ta.style.paddingLeft = "";
+      ta.style.removeProperty("padding-left");
       delete ta.dataset.qePadded;
     }
     return;
   }
 
-  // 어떤 커스텀 테마든 실제 텍스트 입력 커서 영역 왼쪽에 겹치지 않게 여백 확보
+  // 어떤 커스텀 테마든 실제 텍스트 입력 커서 영역 왼쪽에 겹치지 않게 여백 강제 확보
+  document.body.classList.add("qe-input-padded");
   const cs = getComputedStyle(ta);
   const padLeft = parseFloat(cs.paddingLeft) || 0;
-  if (padLeft < 34) {
-    ta.style.paddingLeft = "34px";
+  if (padLeft < 36) {
+    ta.style.setProperty("padding-left", "36px", "important");
     ta.dataset.qePadded = "1";
   }
 
@@ -986,7 +988,7 @@ function repositionInputButton() {
   }
 
   const btnSize = 26;
-  const left = rect.left + 5;
+  const left = rect.left + 6;
   const top = rect.top + Math.min(Math.max(4, (rect.height - btnSize) / 2), 12);
 
   btn.style.left = `${Math.round(left)}px`;

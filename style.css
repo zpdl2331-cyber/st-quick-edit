@@ -1,4 +1,9 @@
 /* Input-left eraser icon button (#send_textarea) */
+body.qe-input-padded #send_form #send_textarea,
+body.qe-input-padded #send_textarea {
+  padding-left: 36px !important;
+}
+
 .qe-input-btn {
   position: fixed;
   z-index: 10020;
