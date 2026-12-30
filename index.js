@@ -10,6 +10,10 @@ import {
 } from "../../../../script.js";
 
 const MODULE_NAME = "quick_partial_edit";
+const APP_TITLE = "소극적 통제광";
+
+// 10번: 쓱싹 지우개 아이콘
+const ERASER_SVG = `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 20h12"/><path d="M5.5 14.5l8-8a2.1 2.1 0 0 1 3 0l2.5 2.5a2.1 2.1 0 0 1 0 3l-6 6H7.5l-2-2a1.4 1.4 0 0 1 0-1.5z"/><path d="M10.5 9.5l5 5"/></svg>`;
 
 const DEFAULT_SETTINGS = {
   enabled: true,
@@ -30,11 +34,14 @@ const QUICK_CHIPS = [
   },
 ];
 
+let inputBtnEl = null;
+let pickBannerEl = null;
 let floatBtnEl = null;
+let textareaResizeObserver = null;
+let observedTextarea = null;
 let capturedSelection = null;
 let selectionTimer = null;
-let syncTimer = null;
-let chatObserver = null;
+let isPickMode = false;
 let isModalOpen = false;
 let isSubmitting = false;
 
@@ -157,7 +164,6 @@ function splitTextIntoSentences(fullText) {
   const chunks = [];
   if (!str.trim()) return chunks;
 
-  // 1) 빈 줄(\n\n+) 또는 줄바꿈 단위로 문단 구간 추출
   const paraMatches = [];
   const lineRe = /[^\n]+/g;
   let m;
@@ -208,7 +214,11 @@ function splitTextIntoSentences(fullText) {
       } else if (closeQuoteChars.has(ch)) {
         const prev = str[i - 1];
         const next = str[i + 1];
-        if (prev && (sentenceEndChars.has(prev) || prev === "]" || prev === ")") && (!next || /\s/.test(next))) {
+        if (
+          prev &&
+          (sentenceEndChars.has(prev) || prev === "]" || prev === ")") &&
+          (!next || /\s/.test(next))
+        ) {
           isBoundary = true;
         }
       }
@@ -560,7 +570,7 @@ function findBackupMessage(preferredMesId = null) {
 async function undoLastEdit(preferredMesId = null) {
   const found = findBackupMessage(preferredMesId);
   if (!found) {
-    toastr?.info?.("되돌릴 수정 내역이 없어요.", "✏️ 톡톡 수정");
+    toastr?.info?.("되돌릴 수정 내역이 없어요.", APP_TITLE);
     return false;
   }
 
@@ -609,9 +619,8 @@ async function undoLastEdit(preferredMesId = null) {
 
   const display = getDisplayState(msg);
   renderMessageDom(mesId, display.fullText);
-  syncAllMessageButtons();
   await persistChat();
-  toastr?.success?.("방금 수정을 되돌렸어요!", "✏️ 톡톡 수정");
+  toastr?.success?.("방금 수정을 되돌렸어요!", APP_TITLE);
   return true;
 }
 
@@ -696,7 +705,7 @@ async function generatePartialEditPreview(mesId, displaySpan, instruction) {
   const origSpan = findSpanInText(origFull, parsed.original_target, "", "");
   if (!origSpan) {
     throw new Error(
-      "원문에서 해당 부분을 정확히 찾지 못했어요. 앞뒤 문장을 한 개 더 선택해서 다시 시도해 주세요!"
+      "원문에서 해당 부분을 정확히 찾지 못했어요. [+ 앞 문단]이나 [+ 뒤 문단]으로 범위를 조금 넓혀 다시 시도해 주세요!"
     );
   }
 
@@ -826,78 +835,224 @@ async function applyPartialEdit(preview, saveAsNewSwipe) {
 
   const visibleResult = preview.activeKind === "original" ? newOriginalText : newDisplayText;
   renderMessageDom(preview.mesId, visibleResult);
-  syncAllMessageButtons();
   await persistChat();
 
-  toastr?.success?.("부분 수정 적용 완료!", "✏️ 톡톡 수정");
+  toastr?.success?.("부분 수정 적용 완료!", APP_TITLE);
 }
 
-function ensureMessageButtons(mesEl) {
-  if (!mesEl) return;
+/* ============================================================================
+ * 인풋창(#send_textarea) 왼쪽 정렬 아이콘 + 문단 콕 집기 모드
+ * ============================================================================ */
+
+function ensurePickBanner() {
+  if (pickBannerEl) return pickBannerEl;
+  const banner = document.createElement("div");
+  banner.className = "qe-pick-banner";
+  banner.style.display = "none";
+  document.body.appendChild(banner);
+  pickBannerEl = banner;
+  return banner;
+}
+
+function renderPickBanner() {
+  const banner = ensurePickBanner();
+  if (!isPickMode) {
+    banner.style.display = "none";
+    return;
+  }
+  banner.innerHTML = "";
+
+  const label = document.createElement("span");
+  label.className = "qe-pick-banner-text";
+  label.innerHTML = `${ERASER_SVG}<span>고칠 문단을 톡! 눌러줘</span>`;
+  banner.appendChild(label);
+
+  if (findBackupMessage()) {
+    const undoBtn = document.createElement("button");
+    undoBtn.type = "button";
+    undoBtn.className = "qe-pick-banner-btn";
+    undoBtn.textContent = "↩️ 되돌리기";
+    undoBtn.addEventListener("click", async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      exitPickMode();
+      await undoLastEdit();
+    });
+    banner.appendChild(undoBtn);
+  }
+
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "qe-pick-banner-btn";
+  cancelBtn.textContent = "취소";
+  cancelBtn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    exitPickMode();
+  });
+  banner.appendChild(cancelBtn);
+
+  banner.style.display = "inline-flex";
+}
+
+function enterPickMode() {
+  if (isModalOpen || isSubmitting) return;
+  isPickMode = true;
+  document.body.classList.add("qe-pick-mode");
+  if (inputBtnEl) inputBtnEl.classList.add("active");
+  renderPickBanner();
+}
+
+function exitPickMode() {
+  isPickMode = false;
+  document.body.classList.remove("qe-pick-mode");
+  if (inputBtnEl) inputBtnEl.classList.remove("active");
+  if (pickBannerEl) pickBannerEl.style.display = "none";
+}
+
+function togglePickMode() {
+  if (isPickMode) exitPickMode();
+  else enterPickMode();
+}
+
+function ensureInputEraserButton() {
+  if (inputBtnEl) return inputBtnEl;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "qe-input-btn";
+  btn.title = `${APP_TITLE}: 눌러서 고칠 문단 콕 집기`;
+  btn.setAttribute("aria-label", `${APP_TITLE} 문단 선택`);
+  btn.innerHTML = ERASER_SVG;
+  btn.style.display = "none";
+
+  // 인풋창 포커스/커서 흔들림 없이 바로 모드 전환
+  btn.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  btn.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  btn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    togglePickMode();
+  });
+
+  document.body.appendChild(btn);
+  inputBtnEl = btn;
+  return btn;
+}
+
+function repositionInputButton() {
   const settings = getSettings();
-  const mesIdAttr = mesEl.getAttribute("mesid");
-  const mesId = mesIdAttr !== null ? Number(mesIdAttr) : NaN;
-  const msg = Number.isInteger(mesId) ? getActiveChat()[mesId] : null;
+  const ta = document.getElementById("send_textarea");
+  const btn = ensureInputEraserButton();
 
-  const existingCustomBar = mesEl.querySelector(".qe-msg-bar");
-  mesEl.querySelectorAll(".qe-inline-btn").forEach((el) => el.remove());
-
-  if (!settings.enabled || !msg || msg.is_system) {
-    if (existingCustomBar) existingCustomBar.remove();
+  if (!settings.enabled || !ta) {
+    btn.style.display = "none";
+    if (ta && ta.dataset.qePadded === "1") {
+      ta.style.paddingLeft = "";
+      delete ta.dataset.qePadded;
+    }
     return;
   }
 
-  const textEl = mesEl.querySelector(".mes_text");
-  if (!textEl) return;
-
-  // 베녜 버튼 줄(.glm-ft-msg-bar)이 있으면 같은 줄에 자연스럽게 합류
-  const beignetBar = mesEl.querySelector(".glm-ft-msg-bar");
-  let hostBar = beignetBar || existingCustomBar;
-  if (!hostBar) {
-    hostBar = document.createElement("div");
-    hostBar.className = "qe-msg-bar";
-    textEl.insertAdjacentElement("afterend", hostBar);
-  } else if (beignetBar && existingCustomBar) {
-    existingCustomBar.remove();
+  // 어떤 커스텀 테마든 실제 텍스트 입력 커서 영역 왼쪽에 겹치지 않게 여백 확보
+  const cs = getComputedStyle(ta);
+  const padLeft = parseFloat(cs.paddingLeft) || 0;
+  if (padLeft < 34) {
+    ta.style.paddingLeft = "34px";
+    ta.dataset.qePadded = "1";
   }
 
-  const editBtn = document.createElement("button");
-  editBtn.type = "button";
-  editBtn.className = "qe-inline-btn";
-  editBtn.textContent = "✏️ 부분수정";
-  editBtn.addEventListener("click", (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    openQuickEditModal(mesId);
-  });
-  hostBar.appendChild(editBtn);
-
-  if (msg.extra?.qe_last_backup) {
-    const undoBtn = document.createElement("button");
-    undoBtn.type = "button";
-    undoBtn.className = "qe-inline-btn";
-    undoBtn.textContent = "↩️ 되돌리기";
-    undoBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      undoLastEdit(mesId);
-    });
-    hostBar.appendChild(undoBtn);
+  if (observedTextarea !== ta && typeof ResizeObserver !== "undefined") {
+    if (textareaResizeObserver) textareaResizeObserver.disconnect();
+    textareaResizeObserver = new ResizeObserver(() => repositionInputButton());
+    textareaResizeObserver.observe(ta);
+    observedTextarea = ta;
   }
+
+  const rect = ta.getBoundingClientRect();
+  if (
+    rect.width < 40 ||
+    rect.height < 16 ||
+    cs.display === "none" ||
+    cs.visibility === "hidden"
+  ) {
+    btn.style.display = "none";
+    return;
+  }
+
+  const btnSize = 26;
+  const left = rect.left + 5;
+  const top = rect.top + Math.min(Math.max(4, (rect.height - btnSize) / 2), 12);
+
+  btn.style.left = `${Math.round(left)}px`;
+  btn.style.top = `${Math.round(top)}px`;
+  btn.style.display = "inline-flex";
 }
 
-function syncAllMessageButtons() {
-  document.querySelectorAll("#chat .mes").forEach((mesEl) => {
-    ensureMessageButtons(mesEl);
-  });
+function resolveTappedParaIndex(mesText, target, fullText, chunks) {
+  if (!chunks || chunks.length === 0) return 0;
+  const paraEl = target.closest("p, li, blockquote, h1, h2, h3, h4");
+  const tappedText =
+    paraEl && paraEl !== mesText ? String(paraEl.innerText || paraEl.textContent || "").trim() : "";
+
+  if (tappedText) {
+    const matchedSpan = findSpanInText(fullText, tappedText, "", "");
+    if (matchedSpan) {
+      const hit = chunks.find(
+        (c) => c.end > matchedSpan.start && c.start < matchedSpan.end
+      );
+      if (hit) return hit.paraIdx;
+    }
+
+    // 일부만 잡혔을 경우 DOM 문단 순서로 폴백 매칭
+    const blockEls = Array.from(mesText.querySelectorAll("p, li, blockquote"));
+    const domIdx = blockEls.indexOf(paraEl);
+    if (domIdx >= 0) {
+      const maxParaIdx = chunks[chunks.length - 1].paraIdx;
+      return Math.min(domIdx, maxParaIdx);
+    }
+  }
+  return 0;
 }
 
-function scheduleButtonsSync(delay = 140) {
-  if (syncTimer) clearTimeout(syncTimer);
-  syncTimer = setTimeout(() => {
-    syncAllMessageButtons();
-  }, delay);
+function handlePickModeClick(e) {
+  if (!isPickMode) return;
+  const target = e.target;
+  if (!(target instanceof Element)) return;
+
+  // 배너나 인풋 아이콘 자체 클릭은 허용
+  if (target.closest(".qe-pick-banner") || target.closest(".qe-input-btn")) {
+    return;
+  }
+
+  const mesText = target.closest("#chat .mes .mes_text");
+  if (!mesText) return;
+
+  const mesEl = mesText.closest(".mes");
+  const mesIdAttr = mesEl?.getAttribute("mesid");
+  const mesId = mesIdAttr !== null ? Number(mesIdAttr) : NaN;
+  const msg = Number.isInteger(mesId) ? getActiveChat()[mesId] : null;
+  if (!msg || msg.is_system) return;
+
+  e.preventDefault();
+  e.stopPropagation();
+
+  const display = getDisplayState(msg);
+  const chunks = splitTextIntoSentences(display.fullText);
+  const paraIdx = resolveTappedParaIndex(mesText, target, display.fullText, chunks);
+
+  exitPickMode();
+  openQuickEditModal(mesId, null, paraIdx);
 }
+
+/* ============================================================================
+ * 선택형 드래그 플로팅 버튼 (기본 OFF)
+ * ============================================================================ */
 
 function hideFloatButton() {
   if (floatBtnEl) {
@@ -910,7 +1065,7 @@ function ensureFloatButton() {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "qe-float-btn";
-  btn.textContent = "✏️ 수정";
+  btn.innerHTML = `${ERASER_SVG}<span>수정</span>`;
   btn.style.display = "none";
 
   btn.addEventListener("pointerdown", (e) => {
@@ -935,7 +1090,7 @@ function ensureFloatButton() {
         job.beforeCtx,
         job.afterCtx
       );
-      openQuickEditModal(job.mesId, preSpan);
+      openQuickEditModal(job.mesId, preSpan, null);
     }
   });
 
@@ -946,7 +1101,7 @@ function ensureFloatButton() {
 
 function captureCurrentSelection() {
   const settings = getSettings();
-  if (!settings.enabled || !settings.enableDragButton || isModalOpen) {
+  if (!settings.enabled || !settings.enableDragButton || isModalOpen || isPickMode) {
     hideFloatButton();
     return;
   }
@@ -1086,7 +1241,7 @@ function isLatestSwipeableAiMessage(mesId) {
   );
 }
 
-async function openQuickEditModal(mesId, preselectedSpan = null) {
+async function openQuickEditModal(mesId, preselectedSpan = null, initialParaIdx = null) {
   if (isModalOpen || isSubmitting) return;
   const msg = getActiveChat()[mesId];
   if (!msg) return;
@@ -1095,23 +1250,42 @@ async function openQuickEditModal(mesId, preselectedSpan = null) {
   const display = getDisplayState(msg);
   const chunks = splitTextIntoSentences(display.fullText);
   if (chunks.length === 0) {
-    toastr?.warning?.("수정할 문장이 비어 있어요.", "✏️ 톡톡 수정");
+    toastr?.warning?.("수정할 문장이 비어 있어요.", APP_TITLE);
     return;
   }
 
   isModalOpen = true;
   const canSwipe = isLatestSwipeableAiMessage(mesId);
+  const maxParaIdx = chunks[chunks.length - 1].paraIdx;
 
   let selStartIdx = null;
   let selEndIdx = null;
-  if (preselectedSpan) {
+  let visibleParaStart = 0;
+  let visibleParaEnd = maxParaIdx;
+
+  if (initialParaIdx !== null && Number.isInteger(initialParaIdx)) {
+    const clamped = Math.max(0, Math.min(initialParaIdx, maxParaIdx));
+    visibleParaStart = clamped;
+    visibleParaEnd = clamped;
+  } else if (preselectedSpan) {
     const overlapping = chunks
       .map((c, idx) => ({ c, idx }))
       .filter(({ c }) => c.end > preselectedSpan.start && c.start < preselectedSpan.end);
     if (overlapping.length > 0) {
       selStartIdx = overlapping[0].idx;
       selEndIdx = overlapping[overlapping.length - 1].idx;
+      visibleParaStart = overlapping[0].c.paraIdx;
+      visibleParaEnd = overlapping[overlapping.length - 1].c.paraIdx;
     }
+  }
+
+  // 처음 열린 문단에 문장이 딱 1개뿐이면 바로 자동 선택!
+  const initialVisible = chunks.filter(
+    (c) => c.paraIdx >= visibleParaStart && c.paraIdx <= visibleParaEnd
+  );
+  if (selStartIdx === null && initialVisible.length === 1) {
+    selStartIdx = initialVisible[0].id;
+    selEndIdx = initialVisible[0].id;
   }
 
   let currentPreview = null;
@@ -1128,14 +1302,20 @@ async function openQuickEditModal(mesId, preselectedSpan = null) {
 
   wrap.innerHTML = `
     <div class="qe-modal-title">
-      <span>✏️ 톡톡 부분 수정</span>
+      <span class="qe-title-left">${ERASER_SVG}<span>${APP_TITLE}</span></span>
       <span class="qe-mode-badge">${modeLabel}</span>
     </div>
     <div class="qe-picker-meta">
-      <span id="qe_sel_count">고칠 문장을 톡톡 눌러 골라줘! (여러 개 연속 선택 가능)</span>
+      <span id="qe_sel_count">고칠 문장을 톡톡 눌러 골라줘!</span>
       <button type="button" class="qe-clear-sel-btn" id="qe_clear_sel">선택 해제</button>
     </div>
+    <div class="qe-expand-row" id="qe_prev_para_row" style="display:none;">
+      <button type="button" class="qe-expand-btn" id="qe_prev_para_btn">+ 앞 문단 더 보기</button>
+    </div>
     <div class="qe-sentence-list" id="qe_sentence_list"></div>
+    <div class="qe-expand-row" id="qe_next_para_row" style="display:none;">
+      <button type="button" class="qe-expand-btn" id="qe_next_para_btn">+ 뒤 문단 더 보기</button>
+    </div>
     ${settings.showQuickChips ? '<div class="qe-chips-row" id="qe_chips_row"></div>' : ""}
     <textarea class="text_pole qe-instruction-input" id="qe_instruction" rows="2" placeholder="예: 좀 더 다정하게 바꿔줘 / 이 대사 빼줘"></textarea>
     <div class="qe-diff-box" id="qe_diff_box" style="display:none;"></div>
@@ -1156,6 +1336,10 @@ async function openQuickEditModal(mesId, preselectedSpan = null) {
 
   const selCountEl = wrap.querySelector("#qe_sel_count");
   const clearSelBtn = wrap.querySelector("#qe_clear_sel");
+  const prevParaRow = wrap.querySelector("#qe_prev_para_row");
+  const prevParaBtn = wrap.querySelector("#qe_prev_para_btn");
+  const nextParaRow = wrap.querySelector("#qe_next_para_row");
+  const nextParaBtn = wrap.querySelector("#qe_next_para_btn");
   const listEl = wrap.querySelector("#qe_sentence_list");
   const instructionEl = wrap.querySelector("#qe_instruction");
   const diffBoxEl = wrap.querySelector("#qe_diff_box");
@@ -1180,7 +1364,7 @@ async function openQuickEditModal(mesId, preselectedSpan = null) {
     previewBtn.textContent = "✨ 수정해보기";
   };
 
-  const renderSelectionUI = () => {
+  const renderSelectionMeta = () => {
     const sentBtns = listEl.querySelectorAll(".qe-sent-item");
     sentBtns.forEach((b) => {
       const idx = Number(b.dataset.idx);
@@ -1188,56 +1372,80 @@ async function openQuickEditModal(mesId, preselectedSpan = null) {
       b.classList.toggle("selected", isSelected);
     });
     if (selStartIdx === null) {
-      selCountEl.textContent = "고칠 문장을 톡톡 눌러 골라줘! (여러 개 연속 선택 가능)";
+      selCountEl.textContent = "고칠 문장을 톡톡 눌러 골라줘! (연속 선택 가능)";
     } else {
       const count = selEndIdx - selStartIdx + 1;
-      selCountEl.textContent = `선택됨: ${count}문장 (이어진 다른 문장 누르면 범위 확장)`;
+      selCountEl.textContent = `선택됨: ${count}문장`;
     }
   };
 
-  // 문단별로 문장 버튼 생성
-  let currentParaIdx = -1;
-  let paraGroupEl = null;
-  for (const chunk of chunks) {
-    if (chunk.paraIdx !== currentParaIdx) {
-      currentParaIdx = chunk.paraIdx;
-      paraGroupEl = document.createElement("div");
-      paraGroupEl.className = "qe-para-group";
-      listEl.appendChild(paraGroupEl);
-    }
-    const sBtn = document.createElement("button");
-    sBtn.type = "button";
-    sBtn.className = "qe-sent-item";
-    sBtn.dataset.idx = String(chunk.id);
-    sBtn.textContent = chunk.text;
-    sBtn.addEventListener("click", () => {
-      if (isSubmitting) return;
-      const idx = chunk.id;
-      if (selStartIdx === null) {
-        selStartIdx = idx;
-        selEndIdx = idx;
-      } else if (selStartIdx === idx && selEndIdx === idx) {
-        selStartIdx = null;
-        selEndIdx = null;
-      } else if (idx < selStartIdx) {
-        selStartIdx = idx;
-      } else if (idx > selEndIdx) {
-        selEndIdx = idx;
-      } else if (idx === selStartIdx) {
-        selStartIdx++;
-      } else if (idx === selEndIdx) {
-        selEndIdx--;
-      } else {
-        selStartIdx = idx;
-        selEndIdx = idx;
+  const renderVisibleSentences = () => {
+    listEl.innerHTML = "";
+    prevParaRow.style.display = visibleParaStart > 0 ? "flex" : "none";
+    nextParaRow.style.display = visibleParaEnd < maxParaIdx ? "flex" : "none";
+
+    const visibleChunks = chunks.filter(
+      (c) => c.paraIdx >= visibleParaStart && c.paraIdx <= visibleParaEnd
+    );
+
+    let currentParaIdx = -1;
+    let paraGroupEl = null;
+    for (const chunk of visibleChunks) {
+      if (chunk.paraIdx !== currentParaIdx) {
+        currentParaIdx = chunk.paraIdx;
+        paraGroupEl = document.createElement("div");
+        paraGroupEl.className = "qe-para-group";
+        listEl.appendChild(paraGroupEl);
       }
-      resetPreview();
-      statusEl.textContent = "";
-      renderSelectionUI();
-    });
-    paraGroupEl.appendChild(sBtn);
-  }
-  renderSelectionUI();
+      const sBtn = document.createElement("button");
+      sBtn.type = "button";
+      sBtn.className = "qe-sent-item";
+      sBtn.dataset.idx = String(chunk.id);
+      sBtn.textContent = chunk.text;
+      sBtn.addEventListener("click", () => {
+        if (isSubmitting) return;
+        const idx = chunk.id;
+        if (selStartIdx === null) {
+          selStartIdx = idx;
+          selEndIdx = idx;
+        } else if (selStartIdx === idx && selEndIdx === idx) {
+          selStartIdx = null;
+          selEndIdx = null;
+        } else if (idx < selStartIdx) {
+          selStartIdx = idx;
+        } else if (idx > selEndIdx) {
+          selEndIdx = idx;
+        } else if (idx === selStartIdx) {
+          selStartIdx++;
+        } else if (idx === selEndIdx) {
+          selEndIdx--;
+        } else {
+          selStartIdx = idx;
+          selEndIdx = idx;
+        }
+        resetPreview();
+        statusEl.textContent = "";
+        renderSelectionMeta();
+      });
+      paraGroupEl.appendChild(sBtn);
+    }
+
+    renderSelectionMeta();
+  };
+
+  renderVisibleSentences();
+
+  prevParaBtn.addEventListener("click", () => {
+    if (isSubmitting || visibleParaStart <= 0) return;
+    visibleParaStart--;
+    renderVisibleSentences();
+  });
+
+  nextParaBtn.addEventListener("click", () => {
+    if (isSubmitting || visibleParaEnd >= maxParaIdx) return;
+    visibleParaEnd++;
+    renderVisibleSentences();
+  });
 
   clearSelBtn.addEventListener("click", () => {
     if (isSubmitting) return;
@@ -1245,7 +1453,7 @@ async function openQuickEditModal(mesId, preselectedSpan = null) {
     selEndIdx = null;
     resetPreview();
     statusEl.textContent = "";
-    renderSelectionUI();
+    renderSelectionMeta();
   });
 
   if (settings.showQuickChips) {
@@ -1349,7 +1557,7 @@ async function openQuickEditModal(mesId, preselectedSpan = null) {
     applyBtn.disabled = true;
     cancelBtn.disabled = true;
     instructionEl.disabled = true;
-    previewBtn.textContent = "✏️ 수정 중...";
+    previewBtn.textContent = "수정 중...";
     statusEl.textContent = "선택한 부분만 콕 집어서 새로 써보는 중이에요...";
 
     try {
@@ -1436,11 +1644,11 @@ async function checkAndUpdateExtension(statusEl) {
       const data = await res.json().catch(() => ({}));
       if (data?.isUpToDate) {
         if (statusEl) statusEl.textContent = "이미 최신 버전입니다!";
-        toastr?.info?.("이미 최신 버전입니다!", "✏️ 톡톡 수정");
+        toastr?.info?.("이미 최신 버전입니다!", APP_TITLE);
         return;
       }
       if (statusEl) statusEl.textContent = "새 버전 적용 완료! 잠시 후 새로고침돼요.";
-      toastr?.success?.("새 버전으로 업데이트했어요! 새로고침합니다.", "✏️ 톡톡 수정");
+      toastr?.success?.("새 버전으로 업데이트했어요! 새로고침합니다.", APP_TITLE);
       setTimeout(() => location.reload(), 900);
       return;
     } catch (err) {
@@ -1449,7 +1657,7 @@ async function checkAndUpdateExtension(statusEl) {
   }
 
   if (statusEl) statusEl.textContent = `업데이트 확인 실패 (${lastError || "오류"})`;
-  toastr?.error?.("업데이트 확인에 실패했어요.", "✏️ 톡톡 수정");
+  toastr?.error?.("업데이트 확인에 실패했어요.", APP_TITLE);
 }
 
 function mountSettingsPanel() {
@@ -1464,13 +1672,13 @@ function mountSettingsPanel() {
   drawer.className = "inline-drawer";
   drawer.innerHTML = `
     <div class="inline-drawer-toggle inline-drawer-header">
-      <b>✏️ 톡톡 수정</b>
+      <b class="qe-title-left">${ERASER_SVG}<span>${APP_TITLE}</span></b>
       <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
     </div>
     <div class="inline-drawer-content">
       <div class="qe-settings-card">
         <label class="qe-setting-row">
-          <span>🟢 말풍선 아래 수정 버튼 켜기</span>
+          <span>🟢 인풋창 왼쪽 수정 아이콘 켜기</span>
           <input type="checkbox" id="qe_enable_toggle" />
         </label>
         <label class="qe-setting-row">
@@ -1516,8 +1724,11 @@ function mountSettingsPanel() {
   enableEl.addEventListener("change", () => {
     getSettings().enabled = enableEl.checked;
     saveSettings();
-    if (!enableEl.checked) hideFloatButton();
-    syncAllMessageButtons();
+    if (!enableEl.checked) {
+      exitPickMode();
+      hideFloatButton();
+    }
+    repositionInputButton();
   });
 
   dragEl.addEventListener("change", () => {
@@ -1538,7 +1749,7 @@ function mountSettingsPanel() {
 
   refreshEl.addEventListener("click", () => {
     populateProfileSelect(profileEl);
-    toastr?.info?.("연결 프로필 목록을 새로 불러왔어요.", "✏️ 톡톡 수정");
+    toastr?.info?.("연결 프로필 목록을 새로 불러왔어요.", APP_TITLE);
   });
 
   undoEl.addEventListener("click", () => {
@@ -1550,65 +1761,45 @@ function mountSettingsPanel() {
   });
 }
 
-function attachChatObserver() {
-  const chatEl = document.getElementById("chat");
-  if (!chatEl || chatObserver) return;
-  chatObserver = new MutationObserver((mutations) => {
-    const hasRelevantChange = mutations.some(
-      (m) =>
-        Array.from(m.addedNodes).some(
-          (n) =>
-            n.nodeType === Node.ELEMENT_NODE &&
-            (n.classList?.contains("mes") || n.classList?.contains("glm-ft-msg-bar"))
-        )
-    );
-    if (hasRelevantChange) {
-      scheduleButtonsSync(150);
-    }
-  });
-  chatObserver.observe(chatEl, { childList: true, subtree: true });
-}
-
 jQuery(() => {
   mountSettingsPanel();
-  syncAllMessageButtons();
-  attachChatObserver();
+  repositionInputButton();
+
+  document.addEventListener("click", handlePickModeClick, true);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && isPickMode) {
+      exitPickMode();
+    }
+  });
 
   document.addEventListener("pointerup", () => scheduleSelectionCheck(80));
   document.addEventListener("mouseup", () => scheduleSelectionCheck(60));
   document.addEventListener("touchend", () => scheduleSelectionCheck(180));
   document.addEventListener("selectionchange", () => scheduleSelectionCheck(200));
+
+  window.addEventListener("resize", repositionInputButton);
   window.addEventListener(
     "scroll",
     () => {
+      repositionInputButton();
       if (floatBtnEl && floatBtnEl.style.display !== "none") {
         scheduleSelectionCheck(120);
       }
     },
     true
   );
+  window.visualViewport?.addEventListener("resize", repositionInputButton);
+  window.visualViewport?.addEventListener("scroll", repositionInputButton);
 
   eventSource?.on?.(event_types.CHAT_CHANGED, () => {
+    exitPickMode();
     hideFloatButton();
     capturedSelection = null;
-    scheduleButtonsSync(200);
+    setTimeout(repositionInputButton, 120);
   });
-
-  for (const evt of [
-    event_types.MESSAGE_RECEIVED,
-    event_types.MESSAGE_UPDATED,
-    event_types.CHARACTER_MESSAGE_RENDERED,
-    event_types.USER_MESSAGE_RENDERED,
-    event_types.MESSAGE_SWIPED,
-  ]) {
-    if (evt) {
-      eventSource?.on?.(evt, () => scheduleButtonsSync(180));
-    }
-  }
 
   eventSource?.on?.(event_types.APP_READY, () => {
     mountSettingsPanel();
-    attachChatObserver();
-    scheduleButtonsSync(250);
+    repositionInputButton();
   });
 });

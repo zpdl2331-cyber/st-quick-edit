@@ -1,11 +1,11 @@
 {
-  "display_name": "✏️ 톡톡 수정",
+  "display_name": "소극적 통제광",
   "loading_order": 110,
   "requires": [],
   "optional": [],
   "js": "index.js",
   "css": "style.css",
   "author": "zpdl2331-cyber",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "homePage": "https://github.com/zpdl2331-cyber/st-quick-edit"
 }
