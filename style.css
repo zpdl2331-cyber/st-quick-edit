@@ -1,0 +1,180 @@
+/* Floating selection pill */
+.qe-float-btn {
+  position: fixed;
+  z-index: 10050;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.22));
+  background: var(--SmartThemeBlurTintColor, rgba(26, 26, 32, 0.92));
+  color: var(--SmartThemeBodyColor, #f4f4f6);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  user-select: none;
+  -webkit-user-select: none;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+
+.qe-float-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.36);
+}
+
+.qe-float-btn:active {
+  transform: scale(0.96);
+}
+
+/* Modal */
+.qe-modal-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  text-align: left;
+  padding: 4px 2px;
+}
+
+.qe-modal-title {
+  font-size: 15px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.qe-mode-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.18));
+  opacity: 0.85;
+}
+
+.qe-preview-box {
+  max-height: 92px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.15));
+  background: rgba(128, 128, 128, 0.1);
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  opacity: 0.92;
+}
+
+.qe-chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.qe-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.18));
+  background: rgba(128, 128, 128, 0.12);
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.qe-chip:hover {
+  background: rgba(128, 128, 128, 0.24);
+  border-color: var(--SmartThemeQuoteColor, rgba(255, 255, 255, 0.4));
+}
+
+.qe-instruction-input {
+  width: 100%;
+  resize: vertical;
+  min-height: 54px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 13.5px;
+  line-height: 1.45;
+  box-sizing: border-box;
+}
+
+.qe-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.qe-swipe-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.qe-modal-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.qe-status-text {
+  font-size: 12px;
+  opacity: 0.8;
+  min-height: 16px;
+}
+
+/* Settings panel */
+.qe-settings-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 6px 2px;
+}
+
+.qe-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.qe-setting-col {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.qe-profile-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.qe-profile-row select {
+  flex: 1;
+  min-width: 0;
+}
+
+.qe-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.qe-update-status {
+  font-size: 12px;
+  opacity: 0.8;
+}
