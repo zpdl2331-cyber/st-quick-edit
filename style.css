@@ -3,8 +3,12 @@
   position: fixed;
   z-index: 2147483000;
   display: inline-flex;
+  flex-direction: row;
   align-items: center;
   gap: 5px;
+  width: auto;
+  max-width: none;
+  white-space: nowrap;
   padding: 6px 12px;
   border-radius: 999px;
   border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.22));
@@ -79,6 +83,9 @@
 }
 
 .qe-chip {
+  width: auto;
+  flex: 0 0 auto;
+  white-space: nowrap;
   padding: 4px 10px;
   border-radius: 999px;
   border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.18));
@@ -126,8 +133,21 @@
 .qe-modal-actions {
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: 8px;
   margin-left: auto;
+}
+
+.qe-modal-actions .menu_button {
+  width: auto !important;
+  min-width: max-content;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px 12px;
 }
 
 .qe-status-text {
@@ -168,10 +188,29 @@
   min-width: 0;
 }
 
+.qe-profile-row .menu_button {
+  width: auto !important;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  padding: 6px 10px;
+}
+
 .qe-btn-row {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 6px;
+}
+
+.qe-btn-row .menu_button {
+  width: auto !important;
+  flex: 1 1 0;
+  min-width: 0;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px 10px;
 }
 
 .qe-update-status {
