@@ -696,7 +696,7 @@ async function generatePartialEditPreview(mesId, displaySpan, instruction) {
     "The user is reading a translated chat message (`displayed_snippet`) and wants to edit ONLY that part according to `instruction`.",
     "1. Find ONLY the exact verbatim corresponding passage inside `original_full` and put it in `original_target` (MUST be an exact character-for-character substring of `original_full`). Do NOT expand `original_target` to include neighboring sentences that are not in `displayed_snippet`.",
     '2. Rewrite `original_target` according to `instruction`, keeping the EXACT language, POV, tense, and style of `original_full`, into `original_replacement` (use "" if deleting).',
-    '3. CRITICAL — ZERO OMISSIONS: `display_replacement` MUST translate EVERY SINGLE sentence, clause, and detail of `original_replacement` into natural Korean. NEVER omit, drop, or summarize any sentence! Match the exact tone and any bilingual dialogue format (e.g., "English [한글]" or "日本語 (한글)") visible in `displayed_snippet` and surrounding context (use "" if deleting).',
+    '3. CRITICAL — ZERO OMISSIONS: `display_replacement` MUST translate EVERY SINGLE sentence, clause, and detail of `original_replacement` into natural Korean. NEVER omit, drop, or summarize any sentence! Match the exact tone and any bilingual dialogue format (e.g., "English [한글]", "日本語 (한글)", or corner brackets 「日本語 (한글)」 — preserve the exact quote marks and bracket style) visible in `displayed_snippet` and surrounding context (use "" if deleting).',
     'Return ONLY valid JSON: {"original_target":"...","original_replacement":"...","display_replacement":"..."}',
   ].join("\n");
 
@@ -746,7 +746,7 @@ async function generatePartialEditPreview(mesId, displaySpan, instruction) {
     try {
       const fillPrompt = [
         "Translate EVERY SINGLE sentence of `source_text` into natural Korean with ZERO omissions.",
-        "Do NOT drop or summarize any sentence. Match the tone and any bilingual dialogue bracket format shown in `style_reference`.",
+        "Do NOT drop or summarize any sentence. Match the tone and exact quote/bracket format (including \"English [한글]\", \"日本語 (한글)\", or corner brackets 「...」) shown in `style_reference`.",
         'Return ONLY valid JSON: {"translation": "..."}',
       ].join("\n");
       const fillRes = await requestAIJson(
