@@ -12,14 +12,13 @@ import {
 const MODULE_NAME = "quick_partial_edit";
 const APP_TITLE = "소극적 통제광";
 
-// 10번: 쓱싹 지우개 아이콘
-const ERASER_SVG = `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 20h12"/><path d="M5.5 14.5l8-8a2.1 2.1 0 0 1 3 0l2.5 2.5a2.1 2.1 0 0 1 0 3l-6 6H7.5l-2-2a1.4 1.4 0 0 1 0-1.5z"/><path d="M10.5 9.5l5 5"/></svg>`;
+// 테마 연동 쫀득 지우개 아이콘
+const ERASER_SVG = `<svg width="19" height="19" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg"><g transform="rotate(-38 16 16)"><rect x="5.5" y="9.5" width="21" height="12.5" rx="4.2" fill="#FAF5EE" stroke="currentColor" stroke-opacity="0.72" stroke-width="1.5"/><path d="M13 9.5H22.3C24.6196 9.5 26.5 11.3804 26.5 13.7V17.8C26.5 20.1196 24.6196 22 22.3 22H13V9.5Z" fill="var(--SmartThemeQuoteColor, #f27aa2)" stroke="currentColor" stroke-opacity="0.72" stroke-width="1.5"/><path d="M13.6 18.2H25.8V17.8C25.8 19.7 24.2 21.3 22.3 21.3H13.6V18.2Z" fill="#000000" fill-opacity="0.14"/><path d="M15.5 12H23" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" opacity="0.75"/></g></svg>`;
 
 const DEFAULT_SETTINGS = {
   enabled: true,
   enableDragButton: false,
   profileId: "",
-  showQuickChips: true,
 };
 
 const QUICK_CHIPS = [
@@ -1295,17 +1294,9 @@ async function openQuickEditModal(mesId, preselectedSpan = null, initialParaIdx 
   const wrap = document.createElement("div");
   wrap.className = "qe-modal-wrap";
 
-  const modeLabel =
-    display.kind === "beignet"
-      ? "베녜 번역 연동"
-      : display.kind === "display_text"
-        ? "번역문 연동"
-        : "원문 직접 수정";
-
   wrap.innerHTML = `
     <div class="qe-modal-title">
       <span class="qe-title-left">${ERASER_SVG}<span>${APP_TITLE}</span></span>
-      <span class="qe-mode-badge">${modeLabel}</span>
     </div>
     <div class="qe-picker-meta">
       <span id="qe_sel_count">고칠 문장을 톡톡 눌러 골라줘!</span>
@@ -1318,7 +1309,7 @@ async function openQuickEditModal(mesId, preselectedSpan = null, initialParaIdx 
     <div class="qe-expand-row" id="qe_next_para_row" style="display:none;">
       <button type="button" class="qe-expand-btn" id="qe_next_para_btn">+ 뒤 문단 더 보기</button>
     </div>
-    ${settings.showQuickChips ? '<div class="qe-chips-row" id="qe_chips_row"></div>' : ""}
+    <div class="qe-chips-row" id="qe_chips_row"></div>
     <textarea class="text_pole qe-instruction-input" id="qe_instruction" rows="2" placeholder="예: 좀 더 다정하게 바꿔줘 / 이 대사 빼줘"></textarea>
     <div class="qe-diff-box" id="qe_diff_box" style="display:none;"></div>
     <div class="qe-status-text" id="qe_status_text"></div>
@@ -1458,8 +1449,8 @@ async function openQuickEditModal(mesId, preselectedSpan = null, initialParaIdx 
     renderSelectionMeta();
   });
 
-  if (settings.showQuickChips) {
-    const chipsRow = wrap.querySelector("#qe_chips_row");
+  const chipsRow = wrap.querySelector("#qe_chips_row");
+  if (chipsRow) {
     for (const chip of QUICK_CHIPS) {
       const cBtn = document.createElement("button");
       cBtn.type = "button";
@@ -1684,12 +1675,8 @@ function mountSettingsPanel() {
           <input type="checkbox" id="qe_enable_toggle" />
         </label>
         <label class="qe-setting-row">
-          <span>🖱️ 드래그 수정 버튼 켜기 (타 확장과 겹칠 수 있음)</span>
+          <span>🖱️ 드래그 수정 버튼 켜기</span>
           <input type="checkbox" id="qe_drag_toggle" />
-        </label>
-        <label class="qe-setting-row">
-          <span>🏷️ 빠른 수정 칩 버튼 보기</span>
-          <input type="checkbox" id="qe_chips_toggle" />
         </label>
         <div class="qe-setting-col">
           <span>🔌 수정용 연결 프로필</span>
@@ -1711,7 +1698,6 @@ function mountSettingsPanel() {
 
   const enableEl = drawer.querySelector("#qe_enable_toggle");
   const dragEl = drawer.querySelector("#qe_drag_toggle");
-  const chipsEl = drawer.querySelector("#qe_chips_toggle");
   const profileEl = drawer.querySelector("#qe_profile_select");
   const refreshEl = drawer.querySelector("#qe_profile_refresh");
   const undoEl = drawer.querySelector("#qe_undo_btn");
@@ -1720,7 +1706,6 @@ function mountSettingsPanel() {
 
   enableEl.checked = Boolean(settings.enabled);
   dragEl.checked = Boolean(settings.enableDragButton);
-  chipsEl.checked = Boolean(settings.showQuickChips);
   populateProfileSelect(profileEl);
 
   enableEl.addEventListener("change", () => {
@@ -1737,11 +1722,6 @@ function mountSettingsPanel() {
     getSettings().enableDragButton = dragEl.checked;
     saveSettings();
     if (!dragEl.checked) hideFloatButton();
-  });
-
-  chipsEl.addEventListener("change", () => {
-    getSettings().showQuickChips = chipsEl.checked;
-    saveSettings();
   });
 
   profileEl.addEventListener("change", () => {
