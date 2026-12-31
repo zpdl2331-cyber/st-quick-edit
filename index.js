@@ -1012,6 +1012,11 @@ function repositionInputButton() {
   const left = rect.left + 6;
   const top = rect.top + Math.min(Math.max(4, (rect.height - btnSize) / 2), 12);
 
+  const sendFormEl = ta.closest("#send_form") || document.getElementById("send_form");
+  const formZ = sendFormEl ? parseInt(getComputedStyle(sendFormEl).zIndex, 10) : NaN;
+  const targetZ = Number.isFinite(formZ) && formZ > 0 ? Math.min(formZ + 1, 200) : 35;
+
+  btn.style.zIndex = String(targetZ);
   btn.style.left = `${Math.round(left)}px`;
   btn.style.top = `${Math.round(top)}px`;
   btn.style.display = "inline-flex";

@@ -6,7 +6,7 @@ body.qe-input-padded #send_textarea {
 
 .qe-input-btn {
   position: fixed;
-  z-index: 10020;
+  z-index: 35;
   width: 26px;
   height: 26px;
   padding: 0;
