@@ -12,12 +12,24 @@ import {
 const MODULE_NAME = "quick_partial_edit";
 const APP_TITLE = "소극적 통제광";
 
-// 테마 연동 쫀득 지우개 아이콘
-const ERASER_SVG = `<svg width="19" height="19" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg"><g transform="rotate(-38 16 16)"><rect x="5.5" y="9.5" width="21" height="12.5" rx="4.2" fill="#FAF5EE" stroke="currentColor" stroke-opacity="0.72" stroke-width="1.5"/><path d="M13 9.5H22.3C24.6196 9.5 26.5 11.3804 26.5 13.7V17.8C26.5 20.1196 24.6196 22 22.3 22H13V9.5Z" fill="var(--SmartThemeQuoteColor, #f27aa2)" stroke="currentColor" stroke-opacity="0.72" stroke-width="1.5"/><path d="M13.6 18.2H25.8V17.8C25.8 19.7 24.2 21.3 22.3 21.3H13.6V18.2Z" fill="#000000" fill-opacity="0.14"/><path d="M15.5 12H23" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" opacity="0.75"/></g></svg>`;
+// 테마 연동 + 프리셋 지원 쫀득 지우개 아이콘
+const ERASER_SVG = `<svg width="19" height="19" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg"><g transform="rotate(-38 16 16)"><rect x="5.5" y="9.5" width="21" height="12.5" rx="4.2" fill="#FAF5EE" stroke="currentColor" stroke-opacity="0.72" stroke-width="1.5"/><path d="M13 9.5H22.3C24.6196 9.5 26.5 11.3804 26.5 13.7V17.8C26.5 20.1196 24.6196 22 22.3 22H13V9.5Z" fill="var(--qe-eraser-color, var(--SmartThemeQuoteColor, #f27aa2))" stroke="currentColor" stroke-opacity="0.72" stroke-width="1.5"/><path d="M13.6 18.2H25.8V17.8C25.8 19.7 24.2 21.3 22.3 21.3H13.6V18.2Z" fill="#000000" fill-opacity="0.14"/><path d="M15.5 12H23" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" opacity="0.75"/></g></svg>`;
+
+const ERASER_COLOR_PRESETS = [
+  { id: "theme", label: "테마 연동", color: "" },
+  { id: "strawberry", label: "딸기우유", color: "#f27aa2" },
+  { id: "wine", label: "버건디 와인", color: "#8c3b55" },
+  { id: "soda", label: "소다 하늘", color: "#6eb5ff" },
+  { id: "lavender", label: "라벤더", color: "#a384e8" },
+  { id: "sage", label: "세이지 민트", color: "#68b691" },
+  { id: "mocha", label: "모카 베이지", color: "#b08463" },
+  { id: "charcoal", label: "차콜 블랙", color: "#4a4e57" },
+];
 
 const DEFAULT_SETTINGS = {
   enabled: true,
   enableDragButton: false,
+  eraserColor: "theme",
   profileId: "",
 };
 
@@ -57,6 +69,16 @@ function getSettings() {
 
 function saveSettings() {
   saveSettingsDebounced();
+}
+
+function applyEraserColor() {
+  const s = getSettings();
+  const preset = ERASER_COLOR_PRESETS.find((p) => p.id === s.eraserColor);
+  if (!preset || !preset.color) {
+    document.documentElement.style.removeProperty("--qe-eraser-color");
+  } else {
+    document.documentElement.style.setProperty("--qe-eraser-color", preset.color);
+  }
 }
 
 function getActiveChat() {
@@ -1679,6 +1701,10 @@ function mountSettingsPanel() {
           <input type="checkbox" id="qe_drag_toggle" />
         </label>
         <div class="qe-setting-col">
+          <span>🎨 지우개 색깔 <small id="qe_color_name" class="qe-color-name"></small></span>
+          <div class="qe-color-row" id="qe_color_row"></div>
+        </div>
+        <div class="qe-setting-col">
           <span>🔌 수정용 연결 프로필</span>
           <div class="qe-profile-row">
             <select id="qe_profile_select" class="text_pole"></select>
@@ -1698,6 +1724,8 @@ function mountSettingsPanel() {
 
   const enableEl = drawer.querySelector("#qe_enable_toggle");
   const dragEl = drawer.querySelector("#qe_drag_toggle");
+  const colorRowEl = drawer.querySelector("#qe_color_row");
+  const colorNameEl = drawer.querySelector("#qe_color_name");
   const profileEl = drawer.querySelector("#qe_profile_select");
   const refreshEl = drawer.querySelector("#qe_profile_refresh");
   const undoEl = drawer.querySelector("#qe_undo_btn");
@@ -1707,6 +1735,33 @@ function mountSettingsPanel() {
   enableEl.checked = Boolean(settings.enabled);
   dragEl.checked = Boolean(settings.enableDragButton);
   populateProfileSelect(profileEl);
+
+  const renderColorSwatches = () => {
+    if (!colorRowEl) return;
+    const curId = getSettings().eraserColor || "theme";
+    const activePreset = ERASER_COLOR_PRESETS.find((p) => p.id === curId) || ERASER_COLOR_PRESETS[0];
+    if (colorNameEl) colorNameEl.textContent = `(${activePreset.label})`;
+
+    colorRowEl.innerHTML = "";
+    for (const preset of ERASER_COLOR_PRESETS) {
+      const dot = document.createElement("button");
+      dot.type = "button";
+      dot.className = "qe-color-dot";
+      if (preset.id === "theme") dot.classList.add("is-theme");
+      else dot.style.background = preset.color;
+      if (preset.id === curId) dot.classList.add("active");
+      dot.title = preset.label;
+      dot.setAttribute("aria-label", preset.label);
+      dot.addEventListener("click", () => {
+        getSettings().eraserColor = preset.id;
+        saveSettings();
+        applyEraserColor();
+        renderColorSwatches();
+      });
+      colorRowEl.appendChild(dot);
+    }
+  };
+  renderColorSwatches();
 
   enableEl.addEventListener("change", () => {
     getSettings().enabled = enableEl.checked;
@@ -1744,6 +1799,7 @@ function mountSettingsPanel() {
 }
 
 jQuery(() => {
+  applyEraserColor();
   mountSettingsPanel();
   repositionInputButton();
 
