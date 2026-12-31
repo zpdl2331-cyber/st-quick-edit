@@ -1662,9 +1662,8 @@ async function checkAndUpdateExtension(statusEl) {
         toastr?.info?.("이미 최신 버전입니다!", APP_TITLE);
         return;
       }
-      if (statusEl) statusEl.textContent = "새 버전 적용 완료! 잠시 후 새로고침돼요.";
-      toastr?.success?.("새 버전으로 업데이트했어요! 새로고침합니다.", APP_TITLE);
-      setTimeout(() => location.reload(), 900);
+      if (statusEl) statusEl.textContent = "업데이트 완료! 새로고침하면 적용돼요.";
+      toastr?.success?.("새 버전으로 업데이트했어요! 원하실 때 새로고침해 주세요.", APP_TITLE);
       return;
     } catch (err) {
       lastError = String(err?.message || err);
